@@ -1,0 +1,91 @@
+name: build deep xnu (upstream stack)
+
+# Phase 0 of the deep plan: build the data-a-live kernel stack (233 patches on
+# xnu-8796.121.2, machine config PANDORA = SM8850, 4 KiB pages) in our own CI so we can
+# iterate on it and, in later steps, swap in the lafa device layer and boot it.
+#
+# The build needs macOS: blacktop/darwin-xnu-build uses the Apple SDK, Kernel.framework and
+# iig. macos-14 still has Xcode 15.x whose iig matches xnu-8796's IORPC ABI (Xcode 16 does not).
+
+on:
+  workflow_dispatch:
+    inputs:
+      machine_config:
+        description: "xnu MACHINE_CONFIG (PANDORA = SM8850 4K pages; SWEET/FUXI also build)"
+        default: "PANDORA"
+      kernel_config:
+        description: "RELEASE / DEVELOPMENT / DEBUG"
+        default: "DEVELOPMENT"
+      keep_going:
+        description: "make -k (collect all compile errors in one run)"
+        default: "true"
+
+concurrency:
+  group: deep-xnu-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DXB_REPO: https://github.com/blacktop/darwin-xnu-build
+  DXB_SHA: 663906528d1cd5ea8fde7de6f16de73db9511549
+  MACHINE_CONFIG: ${{ inputs.machine_config || 'PANDORA' }}
+  KERNEL_CONFIG: ${{ inputs.kernel_config || 'DEVELOPMENT' }}
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 180
+    steps:
+      - name: clone upstream (data-a-live-myron)
+        run: |
+          git clone -q --depth 1 https://github.com/xl8757/data-a-live-myron.git dal
+          git -C dal log --oneline -1
+          ls dal/xnu/patches | wc -l
+
+      - name: fetch blacktop build script
+        run: |
+          git init -q dxb
+          git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
+          git -C dxb checkout -q FETCH_HEAD
+          cp dal/xnu/patches/*.patch dal/xnu/patches/*.sh dxb/patches/
+          sed -i '' 's/\[\[ "\${MACHINE_CONFIG:-}" == SWEET \]\]/[[ "${MACHINE_CONFIG:-}" =~ ^(SWEET|FUXI|PANDORA)$ ]]/' dxb/patches/*.sh
+          grep -h 'MACHINE_CONFIG:-' dxb/patches/*.sh || true
+          sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' dxb/build.sh
+          ls dxb/patches | head -5
+
+      - name: deps
+        run: |
+          brew install jq gum bash cmake ninja
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
+          sudo chmod +x /usr/local/bin/xcodes
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | head -1)
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          xcrun --find iig
+
+      - name: build
+        working-directory: dxb
+        env:
+          MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
+        run: bash build.sh
+
+      - name: collect
+        if: always()
+        run: |
+          mkdir -p out
+          cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
+          ls -la out
+          (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deep-xnu-kernel
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: error digest
+        if: failure()
+        run: |
+          grep -m 80 -E 'error:|Error [0-9]|undefined reference|fatal error|No rule' /tmp/*.log 2>/dev/null || true
