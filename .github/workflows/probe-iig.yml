@@ -1,0 +1,29 @@
+name: probe iig
+on: workflow_dispatch
+jobs:
+  p:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: theos + toolchain + SDK
+        run: |
+          set -euo pipefail
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          mkdir -p "$HOME/theos/toolchain"
+          TC=https://github.com/L1ghtmann/llvm-project/releases
+          curl -fsSL "$TC/download/test-210562a/iOSToolchain-x86_64.tar.xz" | tar -xJ -C "$HOME/theos/toolchain/" || \
+            curl -fsSL "$TC/latest/download/iOSToolchain-x86_64.tar.xz" | tar -xJ -C "$HOME/theos/toolchain/"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$HOME/theos/sdks-git"
+          git -C "$HOME/theos/sdks-git" sparse-checkout set iPhoneOS16.5.sdk
+          mkdir -p "$HOME/theos/sdks"
+          ln -sfn "$HOME/theos/sdks-git/iPhoneOS16.5.sdk" "$HOME/theos/sdks/iPhoneOS16.5.sdk"
+      - name: find iig
+        run: |
+          echo "PATH=$PATH"
+          export THEOS="$HOME/theos"
+          export PATH="$HOME/theos/bin:$PATH"
+          which xcrun || true
+          ls "$HOME/theos/bin" 2>/dev/null || true
+          II=$(xcrun -sdk iphoneos -find iig 2>&1) || true
+          echo "iig: $II"
+          if [ -x "$II" ]; then file "$II"; "$II" --help 2>&1 | head -40; fi
+          find "$HOME/theos" -name 'iig*' 2>/dev/null | head -5
