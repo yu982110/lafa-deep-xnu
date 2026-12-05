@@ -54,7 +54,7 @@ echo "=== step 9: kernel tree (xnu/apply.sh)"
 (
 set -e
 cd hakios
-[ -d xnu-src/xnu-8796.121.2 ] || xnu/apply.sh
+[ -f xnu-src/xnu-8796.121.2/makedefs/MakeInc.def ] || xnu/apply.sh
 ls -d xnu-src/xnu-8796.121.2
 ) || { echo "step 9 FAILED"; exit 1; }
 
@@ -75,6 +75,13 @@ if [ $rc -ne 0 ]; then
 fi
 exit $rc
 ) || { echo "step 10 FAILED"; exit 1; }
+
+# object cache is restored to RUNNER_TEMP (not under hakios/, which would defeat xnu/apply.sh)
+if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP/lafa-objcache/BUILD" ]; then
+  mkdir -p hakios/xnu-src/xnu-8796.121.2
+  cp -a "$RUNNER_TEMP/lafa-objcache/BUILD" hakios/xnu-src/xnu-8796.121.2/
+  echo "object cache: merged $(du -sh hakios/xnu-src/xnu-8796.121.2/BUILD | cut -f1 2>/dev/null || echo '?')"
+fi
 
 echo "=== step 11: patch kernel 4K pages"
 (
