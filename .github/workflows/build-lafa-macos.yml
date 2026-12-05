@@ -7,6 +7,11 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+      - name: restore Xcode xip cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/Xcode_15.4.xip
+          key: xcode-15.4-xip-82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a
       - name: free disk
         run: |
           sudo rm -rf /Applications/Xcode*.app || true
@@ -15,10 +20,11 @@ jobs:
       - name: fetch Xcode 15.4 xip from release assets
         run: |
           set -euo pipefail
-          R=https://github.com/yu982110/lafa-deep-xnu/releases/download/xcode154
-          rm -f /tmp/xc.part* /tmp/Xcode_15.4.xip
-          n=0; while [ "$n" -lt 17 ]; do i=$(printf '%02d' "$n"); curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"; n=$((n+1)); done
-          cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip; rm -f /tmp/xc.part??
+          if [ -f /tmp/Xcode_15.4.xip ]; then echo "xip from cache"; else
+            R=https://github.com/yu982110/lafa-deep-xnu/releases/download/xcode154
+            rm -f /tmp/xc.part*; n=0; while [ "$n" -lt 17 ]; do i=$(printf '%02d' "$n"); curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"; n=$((n+1)); done
+            cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip; rm -f /tmp/xc.part??
+          fi
           shasum -a 256 /tmp/Xcode_15.4.xip
           [ "$(shasum -a 256 /tmp/Xcode_15.4.xip | awk '{print $1}')" = "82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a" ]
       - name: install Xcode 15.4
@@ -29,6 +35,20 @@ jobs:
           sudo xcode-select -s "$XC/Contents/Developer"
           xcodebuild -version
           xcrun --find iig
+      - name: restore SDK caches (theos SDK + macOS 13.3 DriverKit headers)
+        uses: actions/cache@v4
+        with:
+          path: |
+            hakios/xnu-deps/theos-mac/sdks-git/iPhoneOS16.5.sdk
+            hakios/xnu-deps/MacOSX13.3.sdk
+          key: lafa-xnu-sdk-16.5-13.3-v1
+      - name: restore object cache (same patch set only)
+        uses: actions/cache@v4
+        with:
+          path: hakios/xnu-src/xnu-8796.121.2/BUILD
+          key: lafa-build-${{ hashFiles('ci/macos/build-lafa-macos.sh', 'ci/patch-kernel-*.py', 'lafa/**') }}
+          restore-keys: |
+            lafa-build-
       - name: tools
         run: brew install gpatch || true
       - name: clean lafa pipeline (functional patches only, no probes)
