@@ -36,6 +36,19 @@ cd hakios
 python3 tools/hakios-device.py check lafa
 ) || { echo "step 3 FAILED"; exit 1; }
 
+# HAKIOS-REAL-IIG: after the clone (which restores the fake iig) point the build at Xcode's own
+# iig, and drop the fake pre-generated implementations; this is the upstream build's iig.
+if REAL_IIG=$(xcrun --find iig 2>/dev/null) && [ -x "$REAL_IIG" ]; then
+  HB=hakios/xnu-deps/host/bin
+  mkdir -p "$HB"
+  printf '#!/bin/bash\nexec "%s" "$@"\n' "$REAL_IIG" > "$HB/iig"
+  chmod +x "$HB/iig"
+  rm -f hakios/xnu-deps/iig-impl/*.iig.cpp
+  echo "real iig: $REAL_IIG"
+else
+  echo "real iig: NOT FOUND (Xcode iig missing); the fake iig stays in place"
+fi
+
 echo "=== step 4: patch tree (strlcpy/strlcat, clang auto-var-init)"
 (
 set -e
