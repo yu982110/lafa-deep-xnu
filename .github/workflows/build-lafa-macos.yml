@@ -8,7 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: restore Xcode xip cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/Xcode_15.4.xip
           key: xcode-15.4-xip-82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a
@@ -25,8 +25,13 @@ jobs:
             rm -f /tmp/xc.part*; n=0; while [ "$n" -lt 17 ]; do i=$(printf '%02d' "$n"); curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"; n=$((n+1)); done
             cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip; rm -f /tmp/xc.part??
           fi
-          shasum -a 256 /tmp/Xcode_15.4.xip
           [ "$(shasum -a 256 /tmp/Xcode_15.4.xip | awk '{print $1}')" = "82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a" ]
+      - name: save Xcode xip cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/Xcode_15.4.xip
+          key: xcode-15.4-xip-82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a
       - name: install Xcode 15.4
         run: |
           brew install xcodes || true
@@ -35,15 +40,15 @@ jobs:
           sudo xcode-select -s "$XC/Contents/Developer"
           xcodebuild -version
           xcrun --find iig
-      - name: restore SDK caches (theos SDK + macOS 13.3 DriverKit headers)
-        uses: actions/cache@v4
+      - name: restore SDK caches
+        uses: actions/cache/restore@v4
         with:
           path: |
             hakios/xnu-deps/theos-mac/sdks-git/iPhoneOS16.5.sdk
             hakios/xnu-deps/MacOSX13.3.sdk
           key: lafa-xnu-sdk-16.5-13.3-v1
-      - name: restore object cache (same patch set only)
-        uses: actions/cache@v4
+      - name: restore object cache
+        uses: actions/cache/restore@v4
         with:
           path: hakios/xnu-src/xnu-8796.121.2/BUILD
           key: lafa-build-${{ hashFiles('ci/macos/build-lafa-macos.sh', 'ci/patch-kernel-*.py', 'lafa/**') }}
@@ -53,6 +58,20 @@ jobs:
         run: brew install gpatch gnu-sed || true
       - name: clean lafa pipeline (functional patches only, no probes)
         run: bash ci/macos/build-lafa-macos.sh
+      - name: save SDK caches
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            hakios/xnu-deps/theos-mac/sdks-git/iPhoneOS16.5.sdk
+            hakios/xnu-deps/MacOSX13.3.sdk
+          key: lafa-xnu-sdk-16.5-13.3-v1
+      - name: save object cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: hakios/xnu-src/xnu-8796.121.2/BUILD
+          key: lafa-build-${{ hashFiles('ci/macos/build-lafa-macos.sh', 'ci/patch-kernel-*.py', 'lafa/**') }}
       - name: upload kernel
         if: always()
         uses: actions/upload-artifact@v4
