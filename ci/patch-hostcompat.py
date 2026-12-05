@@ -65,11 +65,24 @@ def patch_xnu_clang(root: Path) -> int:
         return 1
     text = wrapper.read_text(encoding="utf-8")
     rc = 0
-    if CLANG_DROP in text:
+    # Only let the flag through when the selected clang knows it: Apple clang 15 does, the
+    # preinstalled clang 16 of macOS runners does not ("unknown argument").  Probe, don't guess.
+    keep_flag = False
+    import subprocess, shutil, tempfile
+    clang = shutil.which("clang")
+    if clang:
+        probe = subprocess.run(
+            [clang, "-enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang",
+             "-x", "c", "-c", "-o", "/dev/null", "-"],
+            input=b"int h(void){return 0;}\n", capture_output=True)
+        keep_flag = probe.returncode == 0
+    if keep_flag and CLANG_DROP in text:
         text = text.replace(CLANG_DROP, "")
-        print(f"patch: xnu-clang now passes -enable-trivial-auto-var-init-zero-... through")
-    else:
+        print(f"patch: xnu-clang now passes -enable-trivial-auto-var-init-zero-... through (clang supports it)")
+    elif keep_flag:
         print("patch: xnu-clang already keeps the auto-var-init switch")
+    else:
+        print("patch: xnu-clang keeps filtering -enable-trivial-auto-var-init-zero-... (clang does not know it)")
     # Apple clang 15 makes an implicit function declaration an error; the tree was tuned on
     # Linux clang, where it is only a warning.  Our own additions (pandora_gpu, glue, probes)
     # rely on that leniency, so restore it for the macOS build (the marker keeps this
