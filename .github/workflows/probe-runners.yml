@@ -1,0 +1,16 @@
+name: probe-runners
+on:
+  workflow_dispatch:
+jobs:
+  m13:
+    runs-on: macos-13
+    steps:
+      - run: sw_vers; ls /Applications | grep -i xcode; xcodebuild -version || true
+  m14:
+    runs-on: macos-14
+    steps:
+      - run: sw_vers; ls /Applications | grep -i xcode; xcodebuild -version || true
+  m15:
+    runs-on: macos-15
+    steps:
+      - run: sw_vers; ls /Applications | grep -i xcode; xcodebuild -version || true
