@@ -82,6 +82,9 @@ if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP/lafa-objcache" ]; then
   if [ -n "$OSRC" ]; then
     mkdir -p hakios/xnu-src/xnu-8796.121.2
     cp -a "$OSRC" hakios/xnu-src/xnu-8796.121.2/
+    # cached files may be read-only; exporthdrs rewrites them and the header tree is regenerable
+    chmod -R u+w hakios/xnu-src/xnu-8796.121.2/BUILD 2>/dev/null || true
+    rm -rf hakios/xnu-src/xnu-8796.121.2/BUILD/obj/EXPORT_HDRS
     echo "object cache: merged $OSRC ($(du -sh hakios/xnu-src/xnu-8796.121.2/BUILD 2>/dev/null | cut -f1))"
   fi
 fi
