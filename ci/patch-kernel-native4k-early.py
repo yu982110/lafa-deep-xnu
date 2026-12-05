@@ -44,6 +44,7 @@ NEW = """	tmp_blob.csb_cpu_type = cputype;
 	 */
 	error = cs_native4k_prepare(vp, &tmp_blob);
 	if (error != 0) {
+		extern int kprintf(const char *, ...);
 		kprintf("hakios native4k: early prepare failed %d\\n", error);
 		goto out;
 	}
