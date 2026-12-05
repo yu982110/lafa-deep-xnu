@@ -55,7 +55,6 @@ def patch_hostcompat(root: Path) -> int:
 
 
 IMPLICIT_WARN = "-Wno-error=implicit-function-declaration"
-IMPLICIT_MARK = "HAKIOS-IMPLICIT-DECL"
 
 
 def patch_xnu_clang(root: Path) -> int:
@@ -83,17 +82,12 @@ def patch_xnu_clang(root: Path) -> int:
         print("patch: xnu-clang already keeps the auto-var-init switch")
     else:
         print("patch: xnu-clang keeps filtering -enable-trivial-auto-var-init-zero-... (clang does not know it)")
-    # Apple clang 15 makes an implicit function declaration an error; the tree was tuned on
-    # Linux clang, where it is only a warning.  Our own additions (pandora_gpu, glue, probes)
-    # rely on that leniency, so restore it for the macOS build (the marker keeps this
-    # idempotent).  # HAKIOS-IMPLICIT-DECL
-    if IMPLICIT_MARK not in text:
-        needle = '-w "${extra[@]}"'
-        if needle in text:
-            text = text.replace(needle, '-w ' + IMPLICIT_WARN + ' "${extra[@]}" /* ' + IMPLICIT_MARK + ' */', 1)
-            print(f"patch: xnu-clang keeps implicit declarations a warning ({IMPLICIT_WARN})")
-        else:
-            print("patch: xnu-clang has no -w anchor for the implicit-declaration flag")
+    # Apple clang of the runner image can make an implicit function declaration an error; the
+    # tree was tuned on Linux clang where it is only a warning.  Keep it a warning for the
+    # macOS builds (this wrapper is a /bin/sh script: no C comments here).  Idempotent.
+    if IMPLICIT_WARN not in text and '-w "${extra[@]}"' in text:
+        text = text.replace('-w "${extra[@]}"', '-w ' + IMPLICIT_WARN + ' "${extra[@]}"', 1)
+        print(f"patch: xnu-clang keeps implicit declarations a warning ({IMPLICIT_WARN})")
     else:
         print("patch: xnu-clang already keeps implicit declarations a warning")
     if text != wrapper.read_text(encoding="utf-8"):
