@@ -26,7 +26,9 @@ jobs:
       - name: fetch xip if neither cache helped
         run: |
           set -euo pipefail
-          if [ -f /tmp/Xcode_15.4.xip ]; then echo "xip present"; else
+          if [ -f /tmp/Xcode_15.4.xip ]; then
+            echo "xip present"
+          else
             R=https://github.com/yu982110/lafa-deep-xnu/releases/download/xcode154
             rm -f /tmp/xc.part*
             n=0
@@ -61,7 +63,6 @@ jobs:
             LIBDIR=$(dirname "$IIG")/../lib
             echo "IIG=$IIG LIBDIR=$LIBDIR"
             cp "$IIG" "$RUNNER_TEMP/iig15/bin/iig"
-            otool -l "$IIG" | grep -A2 LC_RPATH || true
             for round in 1 2 3; do
               need=""
               for f in "$RUNNER_TEMP/iig15/bin/iig" "$RUNNER_TEMP"/iig15/lib/*.dylib; do
@@ -119,8 +120,11 @@ jobs:
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/lafa-objcache"
-          if [ -d hakios/xnu-src/xnu-8796.121.2/BUILD ]; then cp -a hakios/xnu-src/xnu-8796.121.2/BUILD "$RUNNER_TEMP/lafa-objcache/"; fi
-          du -sh "$RUNNER_TEMP/lafa-objcache" || true      - name: save object cache
+          if [ -d hakios/xnu-src/xnu-8796.121.2/BUILD ]; then
+            cp -a hakios/xnu-src/xnu-8796.121.2/BUILD "$RUNNER_TEMP/lafa-objcache/"
+          fi
+          du -sh "$RUNNER_TEMP/lafa-objcache" || true
+      - name: save object cache
         if: always()
         uses: actions/cache/save@v4
         with:
