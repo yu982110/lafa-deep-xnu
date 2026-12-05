@@ -43,11 +43,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/iig15"
           if [ -x "$RUNNER_TEMP/iig15/iig" ]; then echo "iig15 from cache"; else
-            rm -rf /tmp/xexp
-            xip --expand /tmp/Xcode_15.4.xip --output /tmp/xexp 2>&1 | tail -3
+            rm -rf /tmp/xexp; mkdir -p /tmp/xexp; cd /tmp/xexp
+            xip --expand /tmp/Xcode_15.4.xip 2>&1 | tail -3
             APP=$(find /tmp/xexp -maxdepth 2 -name 'Xcode*.app' | head -1)
             cp "$APP/Contents/Developer/usr/bin/iig" "$RUNNER_TEMP/iig15/iig"
-            chmod +x "$RUNNER_TEMP/iig15/iig"; rm -rf /tmp/xexp
+            chmod +x "$RUNNER_TEMP/iig15/iig"; cd "$GITHUB_WORKSPACE"; rm -rf /tmp/xexp
           fi
           file "$RUNNER_TEMP/iig15/iig"; "$RUNNER_TEMP/iig15/iig" --version 2>&1 | head -2 || true
           df -h /
