@@ -54,18 +54,38 @@ def patch_hostcompat(root: Path) -> int:
     return 0
 
 
+IMPLICIT_WARN = "-Wno-error=implicit-function-declaration"
+IMPLICIT_MARK = "HAKIOS-IMPLICIT-DECL"
+
+
 def patch_xnu_clang(root: Path) -> int:
     wrapper = root / "xnu-deps" / "host" / "bin" / "xnu-clang"
     if not wrapper.is_file():
         print(f"patch: {wrapper} not found", file=sys.stderr)
         return 1
     text = wrapper.read_text(encoding="utf-8")
-    if CLANG_DROP not in text:
+    rc = 0
+    if CLANG_DROP in text:
+        text = text.replace(CLANG_DROP, "")
+        print(f"patch: xnu-clang now passes -enable-trivial-auto-var-init-zero-... through")
+    else:
         print("patch: xnu-clang already keeps the auto-var-init switch")
-        return 0
-    wrapper.write_text(text.replace(CLANG_DROP, ""), encoding="utf-8")
-    print(f"patch: xnu-clang now passes -enable-trivial-auto-var-init-zero-... through")
-    return 0
+    # Apple clang 15 makes an implicit function declaration an error; the tree was tuned on
+    # Linux clang, where it is only a warning.  Our own additions (pandora_gpu, glue, probes)
+    # rely on that leniency, so restore it for the macOS build (the marker keeps this
+    # idempotent).  # HAKIOS-IMPLICIT-DECL
+    if IMPLICIT_MARK not in text:
+        needle = '-w "${extra[@]}"'
+        if needle in text:
+            text = text.replace(needle, '-w ' + IMPLICIT_WARN + ' "${extra[@]}" /* ' + IMPLICIT_MARK + ' */', 1)
+            print(f"patch: xnu-clang keeps implicit declarations a warning ({IMPLICIT_WARN})")
+        else:
+            print("patch: xnu-clang has no -w anchor for the implicit-declaration flag")
+    else:
+        print("patch: xnu-clang already keeps implicit declarations a warning")
+    if text != wrapper.read_text(encoding="utf-8"):
+        wrapper.write_text(text, encoding="utf-8")
+    return rc
 
 
 def main() -> int:
