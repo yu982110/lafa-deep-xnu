@@ -88,6 +88,25 @@ jobs:
         with:
           path: ${{ runner.temp }}/iig15
           key: lafa-iig-15.4-v2
+      - name: build the crash-stop sink with the full Xcode SDK (upstream 0330)
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sink"
+          xcrun --sdk iphoneos --show-sdk-path || true
+          xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall \
+            -o "$RUNNER_TEMP/sink/pandora_sink" ci/sink/pandora_sink.c -framework CoreFoundation || \
+            echo "sink compile failed"
+          ls -l "$RUNNER_TEMP/sink" || true
+          file "$RUNNER_TEMP/sink/pandora_sink" || true
+      - name: upload the sink
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pandora-sink
+          path: ${{ runner.temp }}/sink/pandora_sink
+          if-no-files-found: ignore
+          retention-days: 7
       - name: restore SDK caches
         uses: actions/cache/restore@v4
         with:
