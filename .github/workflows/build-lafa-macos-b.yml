@@ -18,7 +18,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/iig15
           key: lafa-iig-15.4-v2
-      - name: restore Xcode xip (for the one-time iig extraction)
+      - name: restore Xcode xip
         uses: actions/cache/restore@v4
         with:
           path: /tmp/Xcode_15.4.xip
@@ -28,8 +28,15 @@ jobs:
           set -euo pipefail
           if [ -f /tmp/Xcode_15.4.xip ]; then echo "xip present"; else
             R=https://github.com/yu982110/lafa-deep-xnu/releases/download/xcode154
-            rm -f /tmp/xc.part*; n=0; while [ "$n" -lt 17 ]; do i=$(printf '%02d' "$n"); curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"; n=$((n+1)); done
-            cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip; rm -f /tmp/xc.part??
+            rm -f /tmp/xc.part*
+            n=0
+            while [ "$n" -lt 17 ]; do
+              i=$(printf '%02d' "$n")
+              curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"
+              n=$((n+1))
+            done
+            cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip
+            rm -f /tmp/xc.part??
           fi
           [ "$(shasum -a 256 /tmp/Xcode_15.4.xip | awk '{print $1}')" = "82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a" ]
       - name: save Xcode xip cache
@@ -38,12 +45,16 @@ jobs:
         with:
           path: /tmp/Xcode_15.4.xip
           key: xcode-15.4-xip-82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a
-      - name: extract iig15 once (binary + its @rpath dylibs)
+      - name: extract iig15 with its rpath dylibs
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/iig15/bin" "$RUNNER_TEMP/iig15/lib"
-          if [ -x "$RUNNER_TEMP/iig15/bin/iig" ]; then echo "iig15 from cache"; else
-            rm -rf /tmp/xexp; mkdir -p /tmp/xexp; cd /tmp/xexp
+          if [ -x "$RUNNER_TEMP/iig15/bin/iig" ]; then
+            echo "iig15 from cache"
+          else
+            rm -rf /tmp/xexp
+            mkdir -p /tmp/xexp
+            cd /tmp/xexp
             xip --expand /tmp/Xcode_15.4.xip 2>&1 | tail -2
             APP=$(find /tmp/xexp -maxdepth 2 -name 'Xcode*.app' | head -1)
             IIG=$(find "$APP" -type f -name iig | head -1)
@@ -51,7 +62,6 @@ jobs:
             echo "IIG=$IIG LIBDIR=$LIBDIR"
             cp "$IIG" "$RUNNER_TEMP/iig15/bin/iig"
             otool -l "$IIG" | grep -A2 LC_RPATH || true
-            # resolve @rpath dependencies (libclang and its own rpath deps) from the toolchain lib dir
             for round in 1 2 3; do
               need=$(for f in "$RUNNER_TEMP/iig15/bin/iig" "$RUNNER_TEMP"/iig15/lib/*.dylib; do [ -f "$f" ] && otool -L "$f" 2>/dev/null | grep -o '@rpath/[^ ]*'; done | sed 's#@rpath/##' | sort -u)
               for d in $need; do
@@ -59,13 +69,14 @@ jobs:
                 if [ -f "$LIBDIR/$d" ]; then cp "$LIBDIR/$d" "$RUNNER_TEMP/iig15/lib/$d"; else echo "missing dep $d"; fi
               done
             done
-            cd "$GITHUB_WORKSPACE"; rm -rf /tmp/xexp
-            # let the binary find its libs: same layout as the toolchain (bin/../lib)
+            cd "$GITHUB_WORKSPACE"
+            rm -rf /tmp/xexp
             install_name_tool -add_rpath "@executable_path/../lib" "$RUNNER_TEMP/iig15/bin/iig" 2>/dev/null || true
           fi
           ls -l "$RUNNER_TEMP/iig15/bin" "$RUNNER_TEMP/iig15/lib" || true
           DYLD_LIBRARY_PATH="$RUNNER_TEMP/iig15/lib" "$RUNNER_TEMP/iig15/bin/iig" --version 2>&1 | head -3 || true
-          df -h /      - name: save iig15 cache
+          df -h /
+      - name: save iig15 cache
         if: always()
         uses: actions/cache/save@v4
         with:
