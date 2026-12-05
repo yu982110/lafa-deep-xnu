@@ -50,7 +50,7 @@ jobs:
           restore-keys: |
             lafa-build-
       - name: tools
-        run: brew install gpatch || true
+        run: brew install gpatch gnu-sed || true
       - name: clean lafa pipeline (functional patches only, no probes)
         run: bash ci/macos/build-lafa-macos.sh
       - name: upload kernel
