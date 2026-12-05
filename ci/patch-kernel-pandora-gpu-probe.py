@@ -70,9 +70,16 @@ def main(root):
     # well (pandora_log, defined in pandora_glue.c), so the bring-up levels can be followed in the
     # loader log.
     gpu_text = SRC.read_text(encoding="utf-8").replace("kprintf(", "pandora_silent(")
+    # macOS clang rejects implicit declarations: the wrapper is defined in pandora_glue.c
+    gpu_text = ("/* HAKIOS-PANDORA-LOG: the logging wrapper lives in pandora_glue.c */\n"
+                "extern void pandora_silent(const char *fmt, ...);\n\n") + gpu_text
     gpu.parent.mkdir(parents=True, exist_ok=True)
     gpu.write_text(gpu_text, encoding="utf-8")
     glue_text = GLUE.read_text(encoding="utf-8")
+    # macOS clang rejects implicit declarations; the arm pmap header is not included here
+    if "pmap_find_phys" in glue_text and "extern unsigned long long pmap_find_phys" not in glue_text:
+        glue_text = ("extern unsigned long long pmap_find_phys(void *pmap, unsigned long long va);\n"
+                    "extern void loader_log_line(const char *line);\n") + glue_text
     if "pandora_silent" not in glue_text:
         glue_text += '''
 /* HAKIOS-PANDORA-LOG: the driver's log calls go to the loader ring as their bare format
