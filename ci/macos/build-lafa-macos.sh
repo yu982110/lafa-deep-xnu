@@ -23,7 +23,12 @@ echo "=== step 3: hakios source + lafa device package"
 (
 set -e
 set -euo pipefail
-git clone --depth 1 --branch main https://github.com/oosexgang/hakios-xnu-kernel.git hakios
+# restore steps may have created hakios/ (cache paths live under it): clone aside, then merge
+rm -rf /tmp/hakios-src
+git clone --depth 1 --branch main https://github.com/oosexgang/hakios-xnu-kernel.git /tmp/hakios-src
+mkdir -p hakios
+cp -a /tmp/hakios-src/. hakios/
+rm -rf /tmp/hakios-src
 cp -r lafa hakios/devices/lafa
 grep -q '^device lafa' hakios/devices/manifest.conf || \
   printf '\ndevice lafa\n\tpath        devices/lafa\n' >> hakios/devices/manifest.conf
