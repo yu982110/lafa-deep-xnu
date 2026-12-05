@@ -115,7 +115,12 @@ jobs:
             hakios/xnu-deps/theos-mac/sdks-git/iPhoneOS16.5.sdk
             hakios/xnu-deps/MacOSX13.3.sdk
           key: lafa-xnu-sdk-16.5-13.3-v1
-      - name: save object cache
+      - name: stage built objects for the cache
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/lafa-objcache"
+          if [ -d hakios/xnu-src/xnu-8796.121.2/BUILD ]; then cp -a hakios/xnu-src/xnu-8796.121.2/BUILD "$RUNNER_TEMP/lafa-objcache/"; fi
+          du -sh "$RUNNER_TEMP/lafa-objcache" || true      - name: save object cache
         if: always()
         uses: actions/cache/save@v4
         with:
