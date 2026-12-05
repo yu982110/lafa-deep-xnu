@@ -130,6 +130,7 @@ GLOBALS_NEW = GLOBALS_OLD + r'''
 static int ufs_persist_part = -2;
 static thread_call_t ufs_persist_call;
 static uint64_t ufs_persist_writes, ufs_persist_errors;
+static unsigned ufs_persist_fails;
 static char ufs_persist_buf[UFS_PERSIST_BYTES];
 '''
 DRIVER_REPLACEMENTS.append(("the write counters", GLOBALS_OLD, GLOBALS_NEW))
@@ -327,12 +328,19 @@ ufs_persist_tick(__unused thread_call_param_t p0, __unused thread_call_param_t p
 		return;
 	}
 	/*
-	 * Once, and no more: two seconds of a failing write would hold the storage (and the reads
-	 * of the boot that is using it) for nothing. This boot cannot write; that is the answer.
+	 * HAKIOS-RING-PERSIST-RETRY: a single failing write does not end the persistence for this
+	 * boot (the storage can be busy during boot). The timer is re-armed; the first failure is
+	 * logged once into the ring, later ones only every 30th.
 	 */
-	printf("ring persist: the first write failed (%d)%s: the ring is not persisted this run\n", error,
-	    ufshc_available() ? " (native)" : "");
-	loader_log_line("ring persist: a write failed: off\n");
+	ufs_persist_fails++;
+	if (ufs_persist_fails == 1 || (ufs_persist_fails % 30) == 0) {
+		printf("ring persist: a write failed (%d)%s, retrying (failures %u)\n", error,
+		    ufshc_available() ? " (native)" : "", ufs_persist_fails);
+		loader_log_line("ring persist: a write failed, retrying\n");
+	}
+	clock_interval_to_deadline(ufs_persist_fails < 10 ? 2 : 30, NSEC_PER_SEC, &deadline);
+	thread_call_enter_delayed(ufs_persist_call, deadline);
+	return;
 }
 
 /* ring_persist=1, read once: the log ring is kept on the storage from this boot on. */
