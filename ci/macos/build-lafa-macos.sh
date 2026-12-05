@@ -6,6 +6,12 @@ export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$PWD}"
 cd "$GITHUB_WORKSPACE"
 # gpatch shim (Apple patch(1) does not take GNU --fuzz/--no-backup-if-mismatch)
 mkdir -p .macos-bin
+# IIG15: option B uses the preinstalled Xcode for clang/cctools and only Xcode 15's iig
+if [ -n "${IIG15:-}" ] && [ -x "$IIG15" ]; then
+  printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "iig" ] && { echo "%s"; exit 0; }; done\nexec /usr/bin/xcrun "$@"\n' "$IIG15" > .macos-bin/xcrun
+  chmod +x .macos-bin/xcrun
+  echo "iig15 wrapper: $IIG15"
+fi
 if command -v gpatch >/dev/null 2>&1; then ln -sfn "$(command -v gpatch)" .macos-bin/patch; fi
 if command -v gsed >/dev/null 2>&1; then ln -sfn "$(command -v gsed)" .macos-bin/sed; fi
 export PATH="$PWD/.macos-bin:$PATH"
