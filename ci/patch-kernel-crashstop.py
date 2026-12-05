@@ -91,6 +91,51 @@ hakios_exec_name(const char *path)
 	return slash ? slash + 1 : path;
 }
 
+/* HAKIOS-CRASHSTOP-SINK (port of data-a-live 0330): a program this patch stopped is run as the
+ * sink instead of being refused: /usr/libexec/pandora_sink checks in the launchd job's Mach
+ * services and answers every request at once, so the clients get an error instead of waiting.
+ * sweetsink=0 turns the substitution off (refusal only); absent/1 is on. */
+#define IMGPF_HAKIOS_SINK	0x00010000	/* unused image_params flag on this tree */
+#define HAKIOS_SINK_PATH	"/usr/libexec/pandora_sink"
+static int hakios_sink_mode = -1;
+static unsigned hakios_sink_logged;
+
+static int
+hakios_sink_mode_get(void)
+{
+	if (hakios_sink_mode < 0) {
+		int mode = 1;
+		(void)PE_parse_boot_argn("sweetsink", &mode, sizeof(mode));
+		hakios_sink_mode = mode;
+	}
+	return hakios_sink_mode;
+}
+
+static bool
+hakios_sink_usable(void)
+{
+	vnode_t vp = NULLVP;
+	if (hakios_sink_mode_get() <= 0) {
+		return false;
+	}
+	if (vnode_lookup(HAKIOS_SINK_PATH, 0, &vp, vfs_context_current()) != 0) {
+		return false;
+	}
+	vnode_put(vp);
+	return true;
+}
+
+static void
+hakios_sink_note(const char *name, int pid)
+{
+	if (hakios_sink_logged < 16) {
+		hakios_sink_logged++;
+		loader_log_line("HAKIOS-SINK: a crash-stopped program runs as pandora_sink\n");
+		(void)name;
+		(void)pid;
+	}
+}
+
 static bool
 hakios_crash_stopped(const char *name)
 {
@@ -112,11 +157,25 @@ hakios_crash_stopped(const char *name)
 '''.replace("@MARK@", MARK)
 
 EXEC_HOOK = (
-    "\t/* " + MARK + ": a program that crashed too often this boot is not started again */\n"
-    "\tif (hakios_crash_stopped(hakios_exec_name(excpath))) {\n"
-    "\t\tprintf(\"exec %s refused: crash-stopped this boot\\n\", excpath);\n"
-    "\t\terror = EACCES;\n"
-    "\t\tgoto bad_notrans;\n"
+    "\t/* " + MARK + ": a program that crashed too often this boot runs the sink in its place */\n"
+    "\tif (hakios_crash_stopped(hakios_exec_name(excpath)) &&\n"
+    "\t    strncmp(hakios_exec_name(excpath), \"pandora_sink\", sizeof(\"pandora_sink\")) != 0) {\n"
+    "\t\tloader_log_line(\"HAKIOS-SINK: stopped program re-exec\\n\");\n"
+    "\t\tif (hakios_sink_usable()) {\n"
+    "\t\t\tconst char *sink = HAKIOS_SINK_PATH;\n"
+    "\t\t\thakios_sink_note(excpath, proc_getpid(p));\n"
+    "\t\t\timgp->ip_flags |= IMGPF_HAKIOS_SINK;\n"
+    "\t\t\texec_reset_save_path(imgp);\n"
+    "\t\t\terror = exec_save_path(imgp, CAST_USER_ADDR_T(sink), UIO_SYSSPACE, &excpath);\n"
+    "\t\t\tif (error) {\n"
+    "\t\t\t\tgoto bad_notrans;\n"
+    "\t\t\t}\n"
+    "\t\t} else {\n"
+    "\t\t\tloader_log_line(\"HAKIOS-SINK: file missing, refusing\\n\");\n"
+    "\t\t\tprintf(\"exec %s refused: crash-stopped this boot\\n\", excpath);\n"
+    "\t\t\terror = EACCES;\n"
+    "\t\t\tgoto bad_notrans;\n"
+    "\t\t}\n"
     "\t}\n\n"
 )
 
