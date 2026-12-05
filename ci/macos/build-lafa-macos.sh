@@ -5,7 +5,10 @@ set -euo pipefail
 export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$PWD}"
 cd "$GITHUB_WORKSPACE"
 # gpatch shim (Apple patch(1) does not take GNU --fuzz/--no-backup-if-mismatch)
-if [ -x "$(brew --prefix)/bin/gpatch" ]; then mkdir -p .macos-bin; ln -sfn "$(brew --prefix)/bin/gpatch" .macos-bin/patch; export PATH="$PWD/.macos-bin:$PATH"; fi
+mkdir -p .macos-bin
+if command -v gpatch >/dev/null 2>&1; then ln -sfn "$(command -v gpatch)" .macos-bin/patch; fi
+if command -v gsed >/dev/null 2>&1; then ln -sfn "$(command -v gsed)" .macos-bin/sed; fi
+export PATH="$PWD/.macos-bin:$PATH"
 export XNU_HOST_OS=Darwin
 echo "=== tree state (must be the checked-out repo, no local experiment files) ==="
 git status --porcelain | head -20 || true
