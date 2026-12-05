@@ -20,10 +20,19 @@ jobs:
       - name: fetch Xcode 15.4 xip from release assets
         run: |
           set -euo pipefail
-          if [ -f /tmp/Xcode_15.4.xip ]; then echo "xip from cache"; else
+          if [ -f /tmp/Xcode_15.4.xip ]; then
+            echo "xip from cache"
+          else
             R=https://github.com/yu982110/lafa-deep-xnu/releases/download/xcode154
-            rm -f /tmp/xc.part*; n=0; while [ "$n" -lt 17 ]; do i=$(printf '%02d' "$n"); curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"; n=$((n+1)); done
-            cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip; rm -f /tmp/xc.part??
+            rm -f /tmp/xc.part*
+            n=0
+            while [ "$n" -lt 17 ]; do
+              i=$(printf '%02d' "$n")
+              curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"
+              n=$((n+1))
+            done
+            cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip
+            rm -f /tmp/xc.part??
           fi
           [ "$(shasum -a 256 /tmp/Xcode_15.4.xip | awk '{print $1}')" = "82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a" ]
       - name: save Xcode xip cache
@@ -66,6 +75,14 @@ jobs:
             hakios/xnu-deps/theos-mac/sdks-git/iPhoneOS16.5.sdk
             hakios/xnu-deps/MacOSX13.3.sdk
           key: lafa-xnu-sdk-16.5-13.3-v1
+      - name: stage built objects for the cache
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/lafa-objcache"
+          if [ -d hakios/xnu-src/xnu-8796.121.2/BUILD ]; then
+            cp -a hakios/xnu-src/xnu-8796.121.2/BUILD "$RUNNER_TEMP/lafa-objcache/"
+          fi
+          du -sh "$RUNNER_TEMP/lafa-objcache" || true
       - name: save object cache
         if: always()
         uses: actions/cache/save@v4
