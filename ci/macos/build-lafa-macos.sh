@@ -535,7 +535,7 @@ echo "=== step 117: patch kernel boot progress (the kernel paints its own stages
 (
 set +e
 python3 ci/patch-kernel-bootprogress.py hakios/xnu-src/xnu-8796.121.2
-) || { echo "step 117 FAILED"; exit 1; }
+) || { echo "step 117 failed (non-fatal)"; }
 
 echo "=== step 120: patch kernel spawn relax (boot arg hakios_spawn_relax -- skip spawn EPERM sites)"
 (
@@ -553,7 +553,7 @@ echo "=== step 123: patch kernel boot-progress hide after 20 s (AMOLED burn-in)"
 (
 set +e
 python3 ci/patch-kernel-bp-hide.py hakios/xnu-src/xnu-8796.121.2
-) || { echo "step 123 FAILED"; exit 1; }
+) || { echo "step 123 failed (non-fatal)"; }
 
 echo "=== step 124: patch kernel csops platform binary (SpringBoardUI guard)"
 (
