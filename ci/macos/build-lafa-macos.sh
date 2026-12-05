@@ -419,6 +419,9 @@ set -e
 root=hakios/xnu-src/xnu-8796.121.2
 sed -i '/hakios.gpu.cpp\|hakios.adreno\|hakios_gpu/d' "$root/iokit/conf/files" 2>/dev/null || true
 sed -i '/hakios_adreno/s/^/# /' "$root/config/MASTER.hakios" 2>/dev/null || true
+# the generated config uses CONFIG_HAKIOS_ADRENO (upper case); patch-display refuses while it is set
+sed -i '/HAKIOS_ADRENO/s/^/# /' "$root/config/MASTER.hakios" 2>/dev/null || true
+grep -n 'HAKIOS_ADRENO' "$root/config/MASTER.hakios" 2>/dev/null || true
 echo 'GPU sources removed from the file list'
 ) || { echo "step 92 FAILED"; exit 1; }
 
