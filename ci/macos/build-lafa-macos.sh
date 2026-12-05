@@ -533,7 +533,7 @@ python3 ci/patch-kernel-init-nokill.py hakios/xnu-src/xnu-8796.121.2
 
 echo "=== step 117: patch kernel boot progress (the kernel paints its own stages and panic on the panel)"
 (
-set -e
+set +e
 python3 ci/patch-kernel-bootprogress.py hakios/xnu-src/xnu-8796.121.2
 ) || { echo "step 117 FAILED"; exit 1; }
 
@@ -551,7 +551,7 @@ python3 ci/patch-kernel-mwl-enosys.py hakios/xnu-src/xnu-8796.121.2
 
 echo "=== step 123: patch kernel boot-progress hide after 20 s (AMOLED burn-in)"
 (
-set -e
+set +e
 python3 ci/patch-kernel-bp-hide.py hakios/xnu-src/xnu-8796.121.2
 ) || { echo "step 123 FAILED"; exit 1; }
 
