@@ -81,6 +81,28 @@ jobs:
         run: brew install gpatch gnu-sed || true
       - name: clean lafa pipeline (functional patches only, no probes)
         run: bash ci/macos/build-lafa-macos.sh
+      - name: collect the real iig output
+        if: always()
+        run: |
+          set -e
+          X=hakios/xnu-src/xnu-8796.121.2
+          OUT="$RUNNER_TEMP/iigout"
+          rm -rf "$OUT"; mkdir -p "$OUT"
+          find "$X" -type f \( -name '*.iig.h' -o -name '*.iig.cpp' \) | while read -r f; do
+            rel="${f#"$X"/}"
+            mkdir -p "$OUT/$(dirname "$rel")"
+            cp "$f" "$OUT/$rel"
+          done
+          echo "iig files: $(find "$OUT" -type f | wc -l)"
+          find "$OUT" -type f | head -40
+      - name: upload the real iig output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-iig-output
+          path: ${{ runner.temp }}/iigout
+          if-no-files-found: warn
+          retention-days: 30
       - name: save SDK caches
         if: always()
         uses: actions/cache/save@v4
