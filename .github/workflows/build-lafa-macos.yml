@@ -50,7 +50,7 @@ jobs:
       - name: restore object cache
         uses: actions/cache/restore@v4
         with:
-          path: hakios/xnu-src/xnu-8796.121.2/BUILD
+          path: ${{ runner.temp }}/lafa-objcache
           key: lafa-build-${{ hashFiles('ci/macos/build-lafa-macos.sh', 'ci/patch-kernel-*.py', 'lafa/**') }}
           restore-keys: |
             lafa-build-
@@ -70,7 +70,7 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: hakios/xnu-src/xnu-8796.121.2/BUILD
+          path: ${{ runner.temp }}/lafa-objcache
           key: lafa-build-${{ hashFiles('ci/macos/build-lafa-macos.sh', 'ci/patch-kernel-*.py', 'lafa/**') }}
       - name: upload kernel
         if: always()
