@@ -14,12 +14,27 @@ jobs:
           for d in /Applications/Xcode*.app; do [ "$d" = "$APP" ] || sudo rm -rf "$d"; done
           df -h /
       - name: restore cached iig15
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/iig15
           key: lafa-iig-15.4-v2
       - name: restore Xcode xip (for the one-time iig extraction)
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/Xcode_15.4.xip
+          key: xcode-15.4-xip-82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a
+      - name: fetch xip if neither cache helped
+        run: |
+          set -euo pipefail
+          if [ -f /tmp/Xcode_15.4.xip ]; then echo "xip present"; else
+            R=https://github.com/yu982110/lafa-deep-xnu/releases/download/xcode154
+            rm -f /tmp/xc.part*; n=0; while [ "$n" -lt 17 ]; do i=$(printf '%02d' "$n"); curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"; n=$((n+1)); done
+            cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip; rm -f /tmp/xc.part??
+          fi
+          [ "$(shasum -a 256 /tmp/Xcode_15.4.xip | awk '{print $1}')" = "82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a" ]
+      - name: save Xcode xip cache
+        if: always()
+        uses: actions/cache/save@v4
         with:
           path: /tmp/Xcode_15.4.xip
           key: xcode-15.4-xip-82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a
@@ -28,7 +43,6 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/iig15"
           if [ -x "$RUNNER_TEMP/iig15/iig" ]; then echo "iig15 from cache"; else
-            [ -f /tmp/Xcode_15.4.xip ] || { echo "no xip"; exit 1; }
             rm -rf /tmp/xexp
             xip --expand /tmp/Xcode_15.4.xip --output /tmp/xexp 2>&1 | tail -3
             APP=$(find /tmp/xexp -maxdepth 2 -name 'Xcode*.app' | head -1)
@@ -37,15 +51,21 @@ jobs:
           fi
           file "$RUNNER_TEMP/iig15/iig"; "$RUNNER_TEMP/iig15/iig" --version 2>&1 | head -2 || true
           df -h /
-      - name: restore SDK caches (theos SDK + macOS 13.3 DriverKit headers)
-        uses: actions/cache@v4
+      - name: save iig15 cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/iig15
+          key: lafa-iig-15.4-v2
+      - name: restore SDK caches
+        uses: actions/cache/restore@v4
         with:
           path: |
             hakios/xnu-deps/theos-mac/sdks-git/iPhoneOS16.5.sdk
             hakios/xnu-deps/MacOSX13.3.sdk
           key: lafa-xnu-sdk-16.5-13.3-v1
       - name: restore object cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: hakios/xnu-src/xnu-8796.121.2/BUILD
           key: lafa-build-b-${{ hashFiles('ci/macos/build-lafa-macos.sh', 'ci/patch-kernel-*.py', 'lafa/**') }}
@@ -57,6 +77,20 @@ jobs:
         env:
           IIG15: ${{ runner.temp }}/iig15/iig
         run: bash ci/macos/build-lafa-macos.sh
+      - name: save SDK caches
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            hakios/xnu-deps/theos-mac/sdks-git/iPhoneOS16.5.sdk
+            hakios/xnu-deps/MacOSX13.3.sdk
+          key: lafa-xnu-sdk-16.5-13.3-v1
+      - name: save object cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: hakios/xnu-src/xnu-8796.121.2/BUILD
+          key: lafa-build-b-${{ hashFiles('ci/macos/build-lafa-macos.sh', 'ci/patch-kernel-*.py', 'lafa/**') }}
       - name: upload kernel
         if: always()
         uses: actions/upload-artifact@v4
