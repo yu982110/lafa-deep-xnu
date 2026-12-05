@@ -49,13 +49,19 @@ jobs:
           sudo rm -rf /Library/Developer/CoreSimulator/Caches/* 2>/dev/null || true
           df -h /
 
-      - name: Fetch Xcode 15.4 xip from release assets
+      - name: Fetch Xcode 15.4 xip from release assets (17 chunks)
         run: |
           set -euo pipefail
           R=https://github.com/yu982110/lafa-deep-xnu/releases/download/xcode154
-          curl -L --retry 5 --retry-delay 5 -o p0 "$R/Xcode_15.4.xip.part00"
-          curl -L --retry 5 --retry-delay 5 -o p1 "$R/Xcode_15.4.xip.part01"
-          cat p0 p1 > Xcode_15.4.xip && rm -f p0 p1
+          rm -f Xcode_15.4.xip xc.part*
+          n=0
+          while [ "$n" -lt 17 ]; do
+            i=$(printf '%02d' "$n")
+            curl -L --retry 8 --retry-delay 5 --connect-timeout 60 -o "xc.part$i" "$R/xc154.part$i"
+            n=$((n+1))
+          done
+          cat xc.part?? > Xcode_15.4.xip
+          rm -f xc.part??
           ACT=$(shasum -a 256 Xcode_15.4.xip | awk '{print $1}')
           echo "xip sha256: $ACT"
           [ "$ACT" = "$XCODE_XIP_SHA256" ] || { echo "XCODE XIP SHA MISMATCH"; exit 1; }
