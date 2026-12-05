@@ -612,6 +612,11 @@ python3 ci/patch-kernel-crashstop.py hakios/xnu-src/xnu-8796.121.2
 
 echo "=== build kernel (macOS: Apple clang + cctools + real iig via xcrun) ==="
 cd "$GITHUB_WORKSPACE/hakios"
+# exporthdrs installs the headers read-only; a cached BUILD makes the build's own copy fail
+if [ -d xnu-src/xnu-8796.121.2/BUILD ]; then
+  chmod -R u+w xnu-src/xnu-8796.121.2/BUILD 2>/dev/null || true
+  rm -rf xnu-src/xnu-8796.121.2/BUILD/obj/EXPORT_HDRS
+fi
 make kernel JOBS=3 2>&1 | tee /tmp/lafa-macos-build.log
 ls -l hakios-kernel
 echo "A BUILD OK"
