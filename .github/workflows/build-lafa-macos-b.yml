@@ -38,22 +38,34 @@ jobs:
         with:
           path: /tmp/Xcode_15.4.xip
           key: xcode-15.4-xip-82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a
-      - name: extract iig15 once
+      - name: extract iig15 once (binary + its @rpath dylibs)
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/iig15"
-          if [ -x "$RUNNER_TEMP/iig15/iig" ]; then echo "iig15 from cache"; else
+          mkdir -p "$RUNNER_TEMP/iig15/bin" "$RUNNER_TEMP/iig15/lib"
+          if [ -x "$RUNNER_TEMP/iig15/bin/iig" ]; then echo "iig15 from cache"; else
             rm -rf /tmp/xexp; mkdir -p /tmp/xexp; cd /tmp/xexp
-            xip --expand /tmp/Xcode_15.4.xip 2>&1 | tail -3
+            xip --expand /tmp/Xcode_15.4.xip 2>&1 | tail -2
             APP=$(find /tmp/xexp -maxdepth 2 -name 'Xcode*.app' | head -1)
             IIG=$(find "$APP" -type f -name iig | head -1)
-            echo "APP=$APP IIG=$IIG"
-            cp "$IIG" "$RUNNER_TEMP/iig15/iig"
-            chmod +x "$RUNNER_TEMP/iig15/iig"; cd "$GITHUB_WORKSPACE"; rm -rf /tmp/xexp
+            LIBDIR=$(dirname "$IIG")/../lib
+            echo "IIG=$IIG LIBDIR=$LIBDIR"
+            cp "$IIG" "$RUNNER_TEMP/iig15/bin/iig"
+            otool -l "$IIG" | grep -A2 LC_RPATH || true
+            # resolve @rpath dependencies (libclang and its own rpath deps) from the toolchain lib dir
+            for round in 1 2 3; do
+              need=$(for f in "$RUNNER_TEMP/iig15/bin/iig" "$RUNNER_TEMP"/iig15/lib/*.dylib; do [ -f "$f" ] && otool -L "$f" 2>/dev/null | grep -o '@rpath/[^ ]*'; done | sed 's#@rpath/##' | sort -u)
+              for d in $need; do
+                [ -f "$RUNNER_TEMP/iig15/lib/$d" ] && continue
+                if [ -f "$LIBDIR/$d" ]; then cp "$LIBDIR/$d" "$RUNNER_TEMP/iig15/lib/$d"; else echo "missing dep $d"; fi
+              done
+            done
+            cd "$GITHUB_WORKSPACE"; rm -rf /tmp/xexp
+            # let the binary find its libs: same layout as the toolchain (bin/../lib)
+            install_name_tool -add_rpath "@executable_path/../lib" "$RUNNER_TEMP/iig15/bin/iig" 2>/dev/null || true
           fi
-          file "$RUNNER_TEMP/iig15/iig"; "$RUNNER_TEMP/iig15/iig" --version 2>&1 | head -2 || true
-          df -h /
-      - name: save iig15 cache
+          ls -l "$RUNNER_TEMP/iig15/bin" "$RUNNER_TEMP/iig15/lib" || true
+          DYLD_LIBRARY_PATH="$RUNNER_TEMP/iig15/lib" "$RUNNER_TEMP/iig15/bin/iig" --version 2>&1 | head -3 || true
+          df -h /      - name: save iig15 cache
         if: always()
         uses: actions/cache/save@v4
         with:
@@ -77,7 +89,7 @@ jobs:
         run: brew install gpatch gnu-sed || true
       - name: pipeline + build (IIG15 only, preinstalled clang)
         env:
-          IIG15: ${{ runner.temp }}/iig15/iig
+          IIG15: ${{ runner.temp }}/iig15/bin/iig
         run: bash ci/macos/build-lafa-macos.sh
       - name: save SDK caches
         if: always()
