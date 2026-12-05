@@ -49,6 +49,8 @@ jobs:
           sudo xcode-select -s "$XC/Contents/Developer"
           xcodebuild -version
           xcrun --find iig
+      - name: use Xcode real iig (not the fake one)
+        run: bash ci/macos/use-real-iig.sh
       - name: build the crash-stop sink with the full Xcode SDK (upstream 0330)
         if: always()
         run: |
