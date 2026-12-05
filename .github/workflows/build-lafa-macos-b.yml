@@ -63,9 +63,14 @@ jobs:
             cp "$IIG" "$RUNNER_TEMP/iig15/bin/iig"
             otool -l "$IIG" | grep -A2 LC_RPATH || true
             for round in 1 2 3; do
-              need=$(for f in "$RUNNER_TEMP/iig15/bin/iig" "$RUNNER_TEMP"/iig15/lib/*.dylib; do [ -f "$f" ] && otool -L "$f" 2>/dev/null | grep -o '@rpath/[^ ]*'; done | sed 's#@rpath/##' | sort -u)
+              need=""
+              for f in "$RUNNER_TEMP/iig15/bin/iig" "$RUNNER_TEMP"/iig15/lib/*.dylib; do
+                [ -f "$f" ] || continue
+                need="$need $(otool -L "$f" 2>/dev/null | grep -o '@rpath/[^ ]*' | sed 's#@rpath/##' || true)"
+              done
+              if [ -z "$need" ]; then break; fi
               for d in $need; do
-                [ -f "$RUNNER_TEMP/iig15/lib/$d" ] && continue
+                if [ -f "$RUNNER_TEMP/iig15/lib/$d" ]; then continue; fi
                 if [ -f "$LIBDIR/$d" ]; then cp "$LIBDIR/$d" "$RUNNER_TEMP/iig15/lib/$d"; else echo "missing dep $d"; fi
               done
             done
