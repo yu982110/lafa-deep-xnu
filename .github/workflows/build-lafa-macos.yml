@@ -1,0 +1,45 @@
+name: build lafa kernel on macOS (real iig, clean patch set)
+on:
+  workflow_dispatch:
+jobs:
+  kernel-macos:
+    runs-on: macos-15
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: free disk
+        run: |
+          sudo rm -rf /Applications/Xcode*.app || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* 2>/dev/null || true
+          df -h /
+      - name: fetch Xcode 15.4 xip from release assets
+        run: |
+          set -euo pipefail
+          R=https://github.com/yu982110/lafa-deep-xnu/releases/download/xcode154
+          rm -f /tmp/xc.part* /tmp/Xcode_15.4.xip
+          n=0; while [ "$n" -lt 17 ]; do i=$(printf '%02d' "$n"); curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"; n=$((n+1)); done
+          cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip; rm -f /tmp/xc.part??
+          shasum -a 256 /tmp/Xcode_15.4.xip
+          [ "$(shasum -a 256 /tmp/Xcode_15.4.xip | awk '{print $1}')" = "82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a" ]
+      - name: install Xcode 15.4
+        run: |
+          brew install xcodes || true
+          sudo xcodes install 15.4 --experimental-unxip --path /tmp/Xcode_15.4.xip --select
+          XC=$(ls -d /Applications/Xcode*.app | sort -V | head -1); echo "picked $XC"
+          sudo xcode-select -s "$XC/Contents/Developer"
+          xcodebuild -version
+          xcrun --find iig
+      - name: tools
+        run: brew install gpatch || true
+      - name: clean lafa pipeline (functional patches only, no probes)
+        run: bash ci/macos/build-lafa-macos.sh
+      - name: upload kernel
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lafa-kernel-macos
+          path: |
+            hakios/hakios-kernel
+            /tmp/lafa-macos-build.log
+          if-no-files-found: warn
+          retention-days: 7

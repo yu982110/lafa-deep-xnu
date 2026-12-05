@@ -1,0 +1,9 @@
+# HakiOS defconfig for the realme GT8 Pro (lafa): the common kernel, the sm8850 family's facts, and this device's own.
+#
+# 2026-11-13 initial version (ci/conf/lafa overlay). The include chain is the kernel's own:
+# common_defconfig -> the SoC family's fragment -> this device's fragment. The file is kept in the
+# overlay so that the device package and this copy cannot drift apart silently: whichever one CI
+# uses, `make lafa_defconfig` must produce the same .config.
+#include common_defconfig
+#include sm8850.config
+#include lafa.config

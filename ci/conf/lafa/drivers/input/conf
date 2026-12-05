@@ -1,0 +1,18 @@
+# devices/lafa/drivers/input/conf: the input drivers of this phone (docs/drivers-config.md).
+# CONFIG_HAKIOS_<NAME>=y in configs/lafa.config builds one in; tools/hakios-config.py reads this file.
+#
+# The `file` line is also what xnu/apply.sh follows: the file next to this conf is copied to
+# that path in the XNU tree (tools/hakios-config.py external-files). Only .c/.cpp entries are
+# allowed; the driver's private headers are inlined in the .c for that reason
+# (docs/TOUCH-PORT-NOTES.md).
+#
+# Ported from the OnePlus 13 (dodge, SM8750): github.com/wuxianlin/hackios-os_devices_oneplus-dodge,
+# drivers/input/hakios.dodge_touch.c at 6bb5477a (2026-10-31). lafa's own constants are in the
+# file's head: apps RSC 0x18920000, SPMI arbiter 0xc400000/0xc4c0000/0xc900000, AVDD = pmh0110
+# GPIO9, VDD_IO = RPMh L4B_E0, pins 48-51/158/159.
+
+driver SYNAPTICS
+	file    bsd/dev/hakios.synaptics.c
+	help    the touch screen: a Synaptics S3910 on bit-banged GPIO SPI (synaptics=1), TouchComm v1.
+	help    The bus, the power chain (pmh0110 GPIO9 through the SPMI write side, L4B_E0 through the
+	help    RSC) and the pins are lafa's (SM8850, realme GT8 Pro). Written, not yet run on lafa.
