@@ -36,6 +36,7 @@ GUARD = (
     "\n"
     "\t\tif (PE_parse_boot_argn(\"hakios_stop\", &lafa_stop, sizeof(lafa_stop)) &&\n"
     "\t\t    lafa_stop == %d) {\n"
+    "\t\t\textern void loader_log_line(const char *line);\n"
     "\t\t\tloader_log_line(\"HAKIOS-STOP: level %d, spinning\\n\");\n"
     "\t\t\tfor (;;) {\n"
     "\t\t\t\t__asm__ volatile(\"wfi\");\n"
