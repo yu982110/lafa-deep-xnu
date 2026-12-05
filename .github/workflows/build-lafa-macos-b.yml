@@ -46,7 +46,9 @@ jobs:
             rm -rf /tmp/xexp; mkdir -p /tmp/xexp; cd /tmp/xexp
             xip --expand /tmp/Xcode_15.4.xip 2>&1 | tail -3
             APP=$(find /tmp/xexp -maxdepth 2 -name 'Xcode*.app' | head -1)
-            cp "$APP/Contents/Developer/usr/bin/iig" "$RUNNER_TEMP/iig15/iig"
+            IIG=$(find "$APP" -type f -name iig | head -1)
+            echo "APP=$APP IIG=$IIG"
+            cp "$IIG" "$RUNNER_TEMP/iig15/iig"
             chmod +x "$RUNNER_TEMP/iig15/iig"; cd "$GITHUB_WORKSPACE"; rm -rf /tmp/xexp
           fi
           file "$RUNNER_TEMP/iig15/iig"; "$RUNNER_TEMP/iig15/iig" --version 2>&1 | head -2 || true
