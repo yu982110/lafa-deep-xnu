@@ -77,10 +77,13 @@ exit $rc
 ) || { echo "step 10 FAILED"; exit 1; }
 
 # object cache is restored to RUNNER_TEMP (not under hakios/, which would defeat xnu/apply.sh)
-if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP/lafa-objcache/BUILD" ]; then
-  mkdir -p hakios/xnu-src/xnu-8796.121.2
-  cp -a "$RUNNER_TEMP/lafa-objcache/BUILD" hakios/xnu-src/xnu-8796.121.2/
-  echo "object cache: merged $(du -sh hakios/xnu-src/xnu-8796.121.2/BUILD | cut -f1 2>/dev/null || echo '?')"
+if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP/lafa-objcache" ]; then
+  OSRC=$(find "$RUNNER_TEMP/lafa-objcache" -maxdepth 9 -type d -name BUILD 2>/dev/null | head -1)
+  if [ -n "$OSRC" ]; then
+    mkdir -p hakios/xnu-src/xnu-8796.121.2
+    cp -a "$OSRC" hakios/xnu-src/xnu-8796.121.2/
+    echo "object cache: merged $OSRC ($(du -sh hakios/xnu-src/xnu-8796.121.2/BUILD 2>/dev/null | cut -f1))"
+  fi
 fi
 
 echo "=== step 11: patch kernel 4K pages"
