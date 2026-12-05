@@ -483,6 +483,12 @@ set -e
 python3 ci/patch-kernel-miniiosurface-weak.py hakios/xnu-src/xnu-8796.121.2
 ) || { echo "step 103 FAILED"; exit 1; }
 
+echo "=== step 104: Adreno 840 bring-up (full pandora_gpu driver + SMMU + glue)"
+(
+set -e
+python3 ci/patch-kernel-pandora-gpu-probe.py hakios/xnu-src/xnu-8796.121.2
+) || { echo "step 104 FAILED"; exit 1; }
+
 echo "=== step 105: patch kernel Adreno 840 user client (NativeAdreno ABI v1, what Turnip opens)"
 (
 set -e
