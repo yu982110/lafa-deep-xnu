@@ -108,18 +108,19 @@
  	/* Main screen touch, Synaptics TouchComm (bsd/dev/pandora_touch.c). */
  	pandora_touch_init();
  	/* Speaker amplifiers, I2C probe only (bsd/dev/pandora_amp.c). */
-@@ -1754,6 +1757,10 @@
+@@ -1754,6 +1757,11 @@
  
  /* Called for all console output, any context: never blocks. */
  void sweet_log_append(const char *c, int size);
 +#if defined(PANDORA)
 +static void hakios_live_note(uint64_t total);
 +static void hakios_live_beat(void);
++static void hakios_live_publish(void);
 +#endif
  
  static void
  sweet_log_put(const char *c, int size)
-@@ -1776,6 +1783,7 @@
+@@ -1776,6 +1784,7 @@
      __asm__ volatile("dsb sy" ::: "memory");
  #endif
  	os_atomic_add(&sweet_log_done, (uint64_t)size, release);
@@ -127,17 +128,18 @@
  }
  
  /* 0208: each line starts with "[ssssss.mmm] ", the time since the first log byte. */
-@@ -2194,6 +2202,9 @@
+@@ -2194,6 +2203,10 @@
  	nanoseconds_to_absolutetime((uint64_t)iostats * NSEC_PER_SEC, &io_every);
  	for (;;) {
  		(void)tsleep(&pl_chan, PZERO, "pandoralog", hz * (int)secs);
 +		hakios_live_beat();
++		hakios_live_publish();
 +		/* 9994 PD-TRACE: print the newly sampled entries into the console ring before the flush. */
 +		pd_trace_dump();
  		lck_mtx_lock(&sweet_ufs_lock);
  		uint64_t now = mach_absolute_time();
  		if (io_every && now - io_last >= io_every) {
-@@ -2450,3 +2461,56 @@
+@@ -2450,3 +2463,84 @@
  }
  #endif /* PANDORA */
  #endif /* ARM64_BOARD_CONFIG_SWEET */
@@ -194,6 +196,35 @@
 +	hakios_live.heartbeat = hakios_live_heartbeat;
 +}
 +#endif /* PANDORA */
++
++/*
++ * HAKIOS-KERNEL-LIVE-CLEAN: the loader reads these addresses through a mapping that cannot snoop
++ * this core's caches (the same problem the isolated USB monitor has, see sweet_log_put's FUXI
++ * branch). Clean the published counters, the heartbeat and the newest ring bytes to memory once a
++ * second, so a watching loader sees the log grow instead of a stale value.
++ */
++static void
++hakios_live_publish(void)
++{
++	uint64_t total = os_atomic_load(&sweet_log_total, relaxed);
++	uint64_t from, i;
++
++	hakios_live_note(total);
++	hakios_live_beat();
++	for (uintptr_t p = (uintptr_t)&hakios_live;
++	    p < (uintptr_t)&hakios_live + (uintptr_t)sizeof(hakios_live); p += 64) {
++		__asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
++	}
++	__asm__ volatile("dc cvac, %0" :: "r"(&hakios_live_len32) : "memory");
++	__asm__ volatile("dc cvac, %0" :: "r"(&hakios_live_ring_at32) : "memory");
++	__asm__ volatile("dc cvac, %0" :: "r"(&hakios_live_wrapped8) : "memory");
++	from = total > (256ull << 10) ? total - (256ull << 10) : 0;
++	for (i = from; i < total; i += 64) {
++		__asm__ volatile("dc cvac, %0" :: "r"(&sweet_log_ring[i & (SWEET_LOG_SIZE - 1)]) : "memory");
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
+\ No newline at end of file
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -111,6 +111,9 @@
