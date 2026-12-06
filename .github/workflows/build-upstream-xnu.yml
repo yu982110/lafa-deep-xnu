@@ -1,0 +1,181 @@
+name: upstream-xnu
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_version:
+        description: macOS release whose xnu to build (13.5 = xnu-8796, iOS 16 era)
+        default: "13.5"
+      kernel_config:
+        description: RELEASE / DEVELOPMENT / DEBUG
+        default: DEVELOPMENT
+      machine_config:
+        description: xnu MACHINE_CONFIG (PANDORA = SM8850 4 KiB pages)
+        default: PANDORA
+      keep_going:
+        description: make -k (collect all compile errors in one run)
+        default: "true"
+
+concurrency:
+  group: upstream-xnu-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DXB_REPO: https://github.com/blacktop/darwin-xnu-build
+  DXB_SHA: 663906528d1cd5ea8fde7de6f16de73db9511549
+  MACOS_VERSION: ${{ inputs.macos_version || '13.5' }}
+  KERNEL_CONFIG: ${{ inputs.kernel_config || 'DEVELOPMENT' }}
+  MACHINE_CONFIG: ${{ inputs.machine_config || 'PANDORA' }}
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: restore Xcode xip cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/Xcode_15.4.xip
+          key: xcode-15.4-xip-82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a
+      - name: free disk
+        run: |
+          sudo rm -rf /Applications/Xcode*.app || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* 2>/dev/null || true
+          df -h /
+      - name: fetch Xcode 15.4 xip from release assets
+        run: |
+          set -euo pipefail
+          if [ -f /tmp/Xcode_15.4.xip ]; then
+            echo "xip from cache"
+          else
+            R=https://github.com/yu982110/lafa-deep-xnu/releases/download/xcode154
+            rm -f /tmp/xc.part*
+            n=0
+            while [ "$n" -lt 17 ]; do
+              i=$(printf '%02d' "$n")
+              curl -L --retry 8 --retry-delay 5 -o "/tmp/xc.part$i" "$R/xc154.part$i"
+              n=$((n+1))
+            done
+            cat /tmp/xc.part?? > /tmp/Xcode_15.4.xip
+            rm -f /tmp/xc.part??
+          fi
+          [ "$(shasum -a 256 /tmp/Xcode_15.4.xip | awk '{print $1}')" = "82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a" ]
+      - name: save Xcode xip cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/Xcode_15.4.xip
+          key: xcode-15.4-xip-82d3d61804ff3f4c7c82085e91dc701037ddaa770e542848b2477e22f4e8aa7a
+      - name: install Xcode 15.4
+        run: |
+          brew install xcodes || true
+          sudo xcodes install 15.4 --experimental-unxip --path /tmp/Xcode_15.4.xip --select
+          XC=$(ls -d /Applications/Xcode*.app | sort -V | head -1); echo "picked $XC"
+          sudo xcode-select -s "$XC/Contents/Developer"
+          xcodebuild -version
+          xcrun --find iig
+
+      - name: Deps
+        run: |
+          brew install jq gum bash cmake ninja || true
+          xcodebuild -version
+          xcrun --find iig
+
+      - name: Fetch build script and upstream patches
+        run: |
+          set -e
+          git init -q dxb
+          git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
+          git -C dxb checkout -q FETCH_HEAD
+          tar xzf upstream/upstream-xnu.tar.gz -C /tmp
+          ls /tmp/xnu/patches/*.patch | wc -l
+          cp /tmp/xnu/patches/*.patch dxb/patches/ || true
+          cp ci/upstream-debug-markers.patch dxb/patches/0000-hakios-debug-markers.patch
+          cp ci/9999-hakios-h8-exit.patch dxb/patches/9999-hakios-h8-exit.patch
+          cp ci/9997-hakios-ufs-diag.patch dxb/patches/9997-hakios-ufs-diag.patch
+          cp ci/9998-hakios-ios-extent-root.patch dxb/patches/9998-hakios-ios-extent-root.patch
+          ls dxb/patches | head -3
+          cp /tmp/xnu/patches/*.sh dxb/patches/ 2>/dev/null || true
+          sed -i '' 's/\[\[ "${MACHINE_CONFIG:-}" == SWEET \]\]/[[ "${MACHINE_CONFIG:-}" =~ ^(SWEET|FUXI|PANDORA)$ ]]/' dxb/patches/*.sh || true
+          grep -h 'MACHINE_CONFIG:-' dxb/patches/*.sh || true
+          sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' dxb/build.sh || true
+          grep -c 'VALID_ARCHS="x86_64 arm64e arm64"' dxb/build.sh || true
+          ls dxb/patches | head
+
+      - name: Deps
+        run: |
+          brew install jq gum bash cmake ninja || true
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode*.app | sort -V | head -1)
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          sudo xcode-select -s "$XC/Contents/Developer"
+          xcodebuild -version
+          xcrun --find iig
+
+      - name: Build
+        working-directory: dxb
+        env:
+          MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
+        run: bash build.sh
+
+      - name: Prelink AMFI / AppleImage4 / corecrypto (G2)
+        if: always()
+        continue-on-error: true
+        run: |
+          set -x
+          python3 --version
+          (python3 -m pip install --quiet --break-system-packages lzfse || python3 -m pip install --quiet --user lzfse || pip3 install --quiet lzfse || true)
+          python3 -c "import lzfse; print('lzfse ok')" || echo "lzfse missing"
+          ls -l ci/fetch-kernelcache.py upstream/upstream-tools.tar.gz
+          python3 ci/fetch-kernelcache.py /tmp/kernelcache.macho
+          ls -l /tmp/kernelcache.macho
+          tar xzf upstream/upstream-tools.tar.gz -C /tmp
+          ls -l /tmp/tools/mkprelink.py
+          NATIVE=dxb/fakeroot/System/Library/Kernels/kernel.development.pandora
+          ls -l "$NATIVE"
+          python3 /tmp/tools/mkprelink.py "$NATIVE" /tmp/kernelcache.macho out/kernel.prelinked
+          ls -la out/
+          cp out/kernel.prelinked.json out/ 2>/dev/null || true
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out
+          cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
+          ls -la out
+          (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-xnu-kernel
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Package objects for local relinks
+        if: always()
+        run: |
+          O=dxb/build/xnu.obj
+          mkdir -p linklibs
+          cp dxb/fakeroot/usr/local/lib/kernel/libfirehose_kernel.a linklibs/ || true
+          TC=$(dirname "$(xcrun --find clang)")/..
+          find "$TC" "$(xcrun --sdk macosx --show-sdk-path)" -name '*cc_kext*' 2>/dev/null | tee linklibs/cc_kext_paths.txt
+          while read -r f; do cp "$f" linklibs/ || true; done < linklibs/cc_kext_paths.txt
+          (cd $O && find . -type f \( -name '*.o' -o -name '*.cpo' -o -name '*.filelist' -o -name '*.exp' \)) > objlist.txt || true
+          wc -l objlist.txt || true
+          tar czf objects.tgz -C $O -T objlist.txt 2>/dev/null || true
+          tar czf linklibs.tgz linklibs || true
+          ls -la objects.tgz linklibs.tgz 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-xnu-objects
+          path: |
+            objects.tgz
+            linklibs.tgz
+          if-no-files-found: warn
+          retention-days: 7
