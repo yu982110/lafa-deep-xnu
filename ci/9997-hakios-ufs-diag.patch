@@ -1,0 +1,25 @@
+--- a/bsd/dev/sweet_ufs.c	2026-12-06 10:02:54.150889400 +0800
++++ b/bsd/dev/sweet_ufs.c	2026-12-06 10:02:54.176480400 +0800
+@@ -1527,6 +1527,22 @@
+ 		}
+ 	}
+ 	if (!fx_root) rw=0;
++	/* HAKIOS-UFS-DIAG: boot-arg hakios_ufs_diag=1 stops right here with the state
++	 * visible on the console, so a photo tells whether the extent root, the log
++	 * extents and writes are actually active. */
++	{
++		uint32_t diag = 0;
++		if (PE_parse_boot_argn("hakios_ufs_diag", &diag, sizeof(diag)) && diag != 0) {
++			printf("HAKIOS-UFS-DIAG: want=%s fx_root=%d fx_next=%u rw=%d nblocks=0x%llx first_block=0x%llx part_blocks=0x%llx\n",
++			    want, fx_root ? 1 : 0, fx_next, rw, su.nblocks, su.first_block, fx_part_blocks);
++#if defined(PANDORA)
++			printf("HAKIOS-UFS-DIAG: pl_next=%u pl_blocks=0x%llx\n", pl_next, pl_blocks);
++#endif
++			for (;;) {
++				delay(100000);
++			}
++		}
++	}
+ #endif
+ 	lck_mtx_unlock(&sweet_ufs_lock);
+ 	if (error) {
