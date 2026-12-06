@@ -108,7 +108,18 @@
  	/* Main screen touch, Synaptics TouchComm (bsd/dev/pandora_touch.c). */
  	pandora_touch_init();
  	/* Speaker amplifiers, I2C probe only (bsd/dev/pandora_amp.c). */
-@@ -1776,6 +1779,7 @@
+@@ -1754,6 +1757,10 @@
+ 
+ /* Called for all console output, any context: never blocks. */
+ void sweet_log_append(const char *c, int size);
++#if defined(PANDORA)
++static void hakios_live_note(uint64_t total);
++static void hakios_live_beat(void);
++#endif
+ 
+ static void
+ sweet_log_put(const char *c, int size)
+@@ -1776,6 +1783,7 @@
      __asm__ volatile("dsb sy" ::: "memory");
  #endif
  	os_atomic_add(&sweet_log_done, (uint64_t)size, release);
@@ -116,7 +127,7 @@
  }
  
  /* 0208: each line starts with "[ssssss.mmm] ", the time since the first log byte. */
-@@ -2194,6 +2198,9 @@
+@@ -2194,6 +2202,9 @@
  	nanoseconds_to_absolutetime((uint64_t)iostats * NSEC_PER_SEC, &io_every);
  	for (;;) {
  		(void)tsleep(&pl_chan, PZERO, "pandoralog", hz * (int)secs);
@@ -126,7 +137,7 @@
  		lck_mtx_lock(&sweet_ufs_lock);
  		uint64_t now = mach_absolute_time();
  		if (io_every && now - io_last >= io_every) {
-@@ -2450,3 +2457,56 @@
+@@ -2450,3 +2461,56 @@
  }
  #endif /* PANDORA */
  #endif /* ARM64_BOARD_CONFIG_SWEET */
@@ -168,7 +179,7 @@
 +	.stage = 0,
 +};
 +
-+static inline void
++static void
 +hakios_live_note(uint64_t total)
 +{
 +	hakios_live_len32 = (uint32_t)total;
@@ -176,7 +187,7 @@
 +	hakios_live_wrapped8 = total >= SWEET_LOG_SIZE;
 +}
 +
-+static inline void
++static void
 +hakios_live_beat(void)
 +{
 +	hakios_live_heartbeat++;
