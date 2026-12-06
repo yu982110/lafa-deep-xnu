@@ -1,0 +1,104 @@
+name: patch-root-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: "base release tag (e.g. iosroot-v2)"
+        required: true
+        default: "iosroot-v2"
+      out_tag:
+        description: "new release tag (e.g. iosroot-v3)"
+        required: true
+        default: "iosroot-v3"
+      overlay_url:
+        description: "optional URL of a tar.gz overlay to unpack into the root (empty = none)"
+        required: false
+        default: ""
+      rm_list:
+        description: "optional space-separated list of absolute paths to delete"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space
+        run: |
+          set -eux
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache /usr/local/.ghcup /usr/lib/jvm /opt/microsoft /usr/lib/mono || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install hfs tools
+        run: |
+          set -eux
+          sudo apt-get update -q
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -q hfsprogs hfsplus zstd curl
+          sudo modprobe hfsplus
+          grep hfsplus /proc/filesystems
+
+      - name: Download published image
+        run: |
+          set -eux
+          B="${{ inputs.base_tag }}"
+          mkdir -p /tmp/img && cd /tmp/img
+          for p in part00 part01 part02; do
+            curl -L --retry 3 -o root.img.zst.$p "https://github.com/${{ github.repository }}/releases/download/$B/root.img.zst.$p"
+          done
+          cat root.img.zst.part* > root.img.zst
+          zstd -d -T0 -f root.img.zst -o root.img
+          ls -lh root.img
+          df -h /
+
+      - name: Mount and apply overlay
+        run: |
+          set -eux
+          sudo mkdir -p /mnt/img
+          sudo mount -t hfsplus -o loop,force /tmp/img/root.img /mnt/img
+          ls /mnt/img | head
+          # sanity: this must look like the iOS root
+          test -x /mnt/img/sbin/launchd
+          if [ -n "${{ inputs.overlay_url }}" ]; then
+            curl -L --retry 3 -o /tmp/overlay.tar.gz "${{ inputs.overlay_url }}"
+            ls -lh /tmp/overlay.tar.gz
+            sudo tar -xvzf /tmp/overlay.tar.gz -C /mnt/img
+          fi
+          for p in ${{ inputs.rm_list }}; do
+            echo "removing $p"
+            sudo rm -rf "/mnt/img${p}"
+          done
+          sudo sync
+          sudo umount /mnt/img
+
+      - name: Recompress and split
+        run: |
+          set -eux
+          cd /tmp/img
+          zstd -T0 -3 -f root.img -o root.img.zst
+          ls -lh root.img.zst
+          rm -f root.img.zst.part*
+          split -b 1900M -d -a 2 root.img.zst root.img.zst.part
+          ls -lh root.img.zst.part*
+          sha256sum root.img > SHA256SUMS.txt || true
+          df -h /
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          cd /tmp/img
+          T="${{ inputs.out_tag }}"
+          printf 'Incremental patch of %s (overlay: %s)\n' "${{ inputs.base_tag }}" "${{ inputs.overlay_url }}" > NOTES.md
+          gh release delete "$T" --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create "$T" --repo "${{ github.repository }}" \
+            --title "iOS 16.7.16 HFS+ root (lafa) $T" \
+            --notes-file NOTES.md \
+            root.img.zst.part00 root.img.zst.part01 root.img.zst.part02 SHA256SUMS.txt
+          gh release view "$T" --repo "${{ github.repository }}" --json assets --jq '.assets[].name'
