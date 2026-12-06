@@ -1,0 +1,38 @@
+name: build-arm64-zstd
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Build static aarch64 zstd
+        run: |
+          set -eux
+          sudo apt-get update -q
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -q gcc-aarch64-linux-gnu make curl file
+          curl -L --retry 3 -o /tmp/zstd.tar.gz https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+          tar xf /tmp/zstd.tar.gz -C /tmp
+          cd /tmp/zstd-1.5.7
+          make -C lib libzstd.a CC=aarch64-linux-gnu-gcc CFLAGS="-O2 -fPIC" AR=aarch64-linux-gnu-ar
+          make -C programs zstd CC=aarch64-linux-gnu-gcc CFLAGS="-O2" LDFLAGS="-static" AR=aarch64-linux-gnu-ar
+          file programs/zstd
+          cp programs/zstd /tmp/zstd-arm64-static
+          aarch64-linux-gnu-strip /tmp/zstd-arm64-static 2>/dev/null || strip /tmp/zstd-arm64-static || true
+          ls -l /tmp/zstd-arm64-static
+          sha256sum /tmp/zstd-arm64-static
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          gh release delete zstd-arm64 --yes --cleanup-tag || true
+          gh release create zstd-arm64 /tmp/zstd-arm64-static \
+            --title "static aarch64 zstd (Android/linux)" \
+            --notes "Static aarch64 zstd built from v1.5.7; runs on Android arm64 (no dynamic deps)."
+          gh release view zstd-arm64 --json assets --jq '.assets[].name'
