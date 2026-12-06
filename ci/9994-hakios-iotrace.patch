@@ -252,7 +252,7 @@
  #include <mach/arm/thread_status.h>
  #include <arm64/proc_reg.h>
  #include <kdp/kdp_dyld.h>
-@@ -642,3 +645,522 @@
+@@ -642,3 +645,686 @@
  		thread_deallocate(thread);
  	}
  }
@@ -274,8 +274,9 @@
 +
 +pd_cpu_ring_t pd_rings[PD_MAX_CPUS];
 +
-+/* 9994 v3: HAKIOS-HYPM/GHWDT sampler, defined at the end of this file */
++/* 9994 v3: HAKIOS-HYPM/GHWDT/SMMUFAULT samplers, defined at the end of this file */
 +static void hakios_hypm_start(void);
++static void hakios_smmu_start(void);
 +
 +static int pd_trace_on;                 /* hakios_trace=1, cached by pd_trace_start() */
 +static uint32_t pd_last_dumped[PD_MAX_CPUS]; /* this CPU ring's wr_seq at its last dump (dump de-duplication) */
@@ -447,8 +448,9 @@
 +	thread_t thread;
 +	uint32_t on = 0;
 +
-+	/* 9994 v3: starts independent of hakios_trace (own boot args) */
++	/* 9994 v3: start independent of hakios_trace (own boot args) */
 +	hakios_hypm_start();
++	hakios_smmu_start();
 +	if (pd_trace_on) {
 +		return;
 +	}
@@ -566,7 +568,8 @@
 +#define HYPM_WDT_FID            0x86000006ULL   /* Gunyah WDT status, read-only */
 +#define HYPM_WDT_PERIOD_MS      1000u
 +
-+static int hakios_hypm_on;
++static int hakios_hypm_on;              /* hakios_hypm=1: locate the buffer and print its head (safe) */
++static int hakios_hypm_read;            /* hakios_hypmread=1: also map/read it (opt-in: the buffer may be hyp-protected) */
 +static int hakios_ghwdt_on;
 +static vm_offset_t hakios_hypm_va;
 +static uint32_t hakios_hypm_off;        /* buffer's start offset inside the mapped page */
@@ -599,11 +602,13 @@
 +}
 +
 +/*
-+ * Locate and validate the hypervisor header, once.  Returns the number of header words that can
-+ * be read (0: sampler off) and leaves hakios_hypm_va/hakios_hypm_off set.
++ * Locate the hypervisor buffer, once.  Always reads the IMEM pair (safe: the same region the
++ * loader and the tz_log driver map); with do_read==0 it only prints the pointer.  With
++ * do_read!=0 it maps and validates the header (opt-in, because the region may be hyp-protected:
++ * the loader froze reading this class of memory once) and returns the number of header words.
 + */
 +static uint32_t
-+hakios_hypm_locate(void)
++hakios_hypm_locate(int do_read)
 +{
 +	vm_offset_t imem, va;
 +	uint32_t pa, size, magic = 0, off, words, n;
@@ -617,7 +622,10 @@
 +	pa = hakios_hypm_word(imem, (uint32_t)(HYPM_IMEM_PA - HYPM_IMEM_PAGE) + HYPM_ADDR_OFF);
 +	size = hakios_hypm_word(imem, (uint32_t)(HYPM_IMEM_PA - HYPM_IMEM_PAGE) + HYPM_SIZE_OFF);
 +	ml_io_unmap(imem, 0x1000);
-+	printf("PANDORA HYPM: imem says pa=%x size=%x\n", pa, size);
++	printf("PANDORA HYPM: imem says hypbuf pa=%x size=%x (read=%d)\n", pa, size, do_read);
++	if (!do_read) {
++		return 0;
++	}
 +	if (pa == 0 || pa == 0xffffffffu || size < 0x40u || size > HYPM_MAX_SIZE) {
 +		printf("PANDORA HYPM: implausible, sampler off\n");
 +		return 0;
@@ -749,18 +757,21 @@
 +	thread_t thread;
 +	uint32_t w = 0;
 +
-+	if (hakios_hypm_on || hakios_ghwdt_on) {
++	if (hakios_hypm_on || hakios_hypm_read || hakios_ghwdt_on) {
 +		return;
 +	}
 +	hakios_hypm_on = PE_parse_boot_argn("hakios_hypm", &w, sizeof(w)) && w != 0;
 +	w = 0;
++	hakios_hypm_read = PE_parse_boot_argn("hakios_hypmread", &w, sizeof(w)) && w != 0;
++	w = 0;
 +	hakios_ghwdt_on = PE_parse_boot_argn("hakios_ghwdt", &w, sizeof(w)) && w != 0;
-+	if (!hakios_hypm_on && !hakios_ghwdt_on) {
++	if (!hakios_hypm_on && !hakios_hypm_read && !hakios_ghwdt_on) {
 +		return;
 +	}
-+	printf("PANDORA HYPM: probe on (hypm=%d ghwdt=%d)\n", hakios_hypm_on, hakios_ghwdt_on);
-+	if (hakios_hypm_on) {
-+		hakios_hypm_words = hakios_hypm_locate();
++	printf("PANDORA HYPM: probe on (locate=%d read=%d ghwdt=%d)\n",
++	    hakios_hypm_on, hakios_hypm_read, hakios_ghwdt_on);
++	if (hakios_hypm_on || hakios_hypm_read) {
++		hakios_hypm_words = hakios_hypm_locate(hakios_hypm_read);
 +		if (hakios_hypm_words != 0 &&
 +		    kernel_thread_start_priority(hakios_hypm_thread, NULL, BASEPRI_KERNEL,
 +		    &thread) == KERN_SUCCESS) {
@@ -770,6 +781,159 @@
 +	if (hakios_ghwdt_on &&
 +	    kernel_thread_start_priority(hakios_ghwdt_thread, NULL, BASEPRI_KERNEL,
 +	    &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
++
++#endif /* PANDORA */
++
++#if defined(PANDORA)
++
++/*
++ * 9994 v4 (HAKIOS-SMMUFAULT): poll the apps SMMU's fault registers from the kernel.
++ *
++ * osfmk/arm/pandora_dpu.c (patch 0215) already reads the apps SMMU (MMU-500, 0x15000000) at boot:
++ * the display stream SID 0x800 context's FSR/FAR and the walk.  If a stage-2/DMA fault is what
++ * takes the VM down while every CPU is idle, the same registers change before the reset, so a
++ * 200 ms sampler of the global fault registers (GFSR/GFSYNR0..2, SID and context of any fault) and
++ * of the display context's FSR/FAR puts the SMMU's last fault in the persistent log.
++ *
++ * hakios_smmufault=1 turns it on.  The registers are read through ml_io_map exactly as the boot
++ * probe does; nothing is written.
++ */
++#define HAKIOS_SMMU_GR0_PA      0x15000000u
++#define HAKIOS_SMMU_IDR1        0x24u
++#define HAKIOS_SMMU_GFSR        0x28u
++#define HAKIOS_SMMU_GFSYNR0     0x30u
++#define HAKIOS_SMMU_GFSYNR1     0x34u
++#define HAKIOS_SMMU_GFSYNR2     0x38u
++#define HAKIOS_SMMU_SMR(n)      (0x800u + 4u * (n))
++#define HAKIOS_SMMU_S2CR(n)     (0xC00u + 4u * (n))
++#define HAKIOS_SMMU_SID         0x800u
++#define HAKIOS_SMMU_CB_FSR      0x58u
++#define HAKIOS_SMMU_CB_FAR      0x60u
++#define HAKIOS_SMMU_CB_SCTLR    0x00u
++#define HAKIOS_SMMU_PERIOD_MS   200u
++#define HAKIOS_SMMU_WORDS       8u
++
++static int hakios_smmu_on;
++static vm_offset_t hakios_smmu_gr0;
++static vm_offset_t hakios_smmu_cbv;
++static uint32_t hakios_smmu_prev[HAKIOS_SMMU_WORDS];
++static int hakios_smmu_prev_valid;
++static uint32_t hakios_smmu_chan;
++
++static void
++hakios_smmu_line(const char *tag)
++{
++	printf("PANDORA SMMU %s t%llu gfsr %x syn0 %x syn1 %x syn2 %x cbfsr %x far %llx sctlr %x\n",
++	    tag, (unsigned long long)mach_absolute_time(),
++	    (uint32_t)hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSR),
++	    (uint32_t)hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR0),
++	    (uint32_t)hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR1),
++	    (uint32_t)hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR2),
++	    hakios_smmu_cbv ? (uint32_t)hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FSR) : 0,
++	    hakios_smmu_cbv ? ((uint64_t)hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FAR) |
++	    ((uint64_t)hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FAR + 4u) << 32)) : 0,
++	    hakios_smmu_cbv ? (uint32_t)hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_SCTLR) : 0);
++}
++
++static uint32_t
++hakios_smmu_sample(void)
++{
++	uint32_t cur[HAKIOS_SMMU_WORDS];
++	int changed = 0;
++
++	cur[0] = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSR);
++	cur[1] = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR0);
++	cur[2] = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR1);
++	cur[3] = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR2);
++	if (hakios_smmu_cbv) {
++		cur[4] = hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FSR);
++		cur[5] = hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FAR);
++		cur[6] = hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FAR + 4u);
++	} else {
++		cur[4] = cur[5] = cur[6] = 0;
++	}
++	cur[7] = 0;
++	if (!hakios_smmu_prev_valid) {
++		hakios_smmu_prev_valid = 1;
++		for (uint32_t i = 0; i < HAKIOS_SMMU_WORDS; i++) {
++			hakios_smmu_prev[i] = cur[i];
++		}
++		return 1;
++	}
++	for (uint32_t i = 0; i < HAKIOS_SMMU_WORDS; i++) {
++		if (cur[i] != hakios_smmu_prev[i]) {
++			changed = 1;
++			hakios_smmu_prev[i] = cur[i];
++		}
++	}
++	return (uint32_t)changed;
++}
++
++static void
++hakios_smmu_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	uint32_t beats = 0;
++
++	for (;;) {
++		assert_wait_timeout((event_t)(uintptr_t)&hakios_smmu_chan, THREAD_UNINT,
++		    HAKIOS_SMMU_PERIOD_MS, (uint32_t)NSEC_PER_MSEC);
++		(void)thread_block(THREAD_CONTINUE_NULL);
++		if (hakios_smmu_sample()) {
++			hakios_smmu_line("CHG");
++			beats = 0;
++		} else if (++beats >= (5000u / HAKIOS_SMMU_PERIOD_MS)) {
++			hakios_smmu_line("HBT");
++			beats = 0;
++		}
++	}
++}
++
++static void
++hakios_smmu_start(void)
++{
++	thread_t thread;
++	uint32_t w = 0, idr1, cb;
++
++	if (hakios_smmu_on) {
++		return;
++	}
++	hakios_smmu_on = PE_parse_boot_argn("hakios_smmufault", &w, sizeof(w)) && w != 0;
++	if (!hakios_smmu_on) {
++		return;
++	}
++	hakios_smmu_gr0 = ml_io_map(HAKIOS_SMMU_GR0_PA, 0x1000);
++	if (hakios_smmu_gr0 == 0) {
++		printf("PANDORA SMMU: gr0 map failed\n");
++		hakios_smmu_on = 0;
++		return;
++	}
++	idr1 = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_IDR1);
++	/* context banks: after the GR1 page (4/64 KB per IDR1[31]) and the GR2 pages */
++	if (hakios_smmu_prev_valid == 0) {
++		uint32_t page = (idr1 & (1u << 31)) ? 0x10000u : 0x1000u;
++		uint32_t numpage = 1u << (((idr1 >> 28) & 7u) + 1u);
++		/* find the display SID's context bank the same way the boot probe does */
++		for (uint32_t i = 0; i < (hakios_hypm_word(hakios_smmu_gr0, 0x20) & 0xffu); i++) {
++			uint32_t smr = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_SMR(i));
++			if (!(smr & 0x80000000u) ||
++			    ((HAKIOS_SMMU_SID ^ smr) & ~(smr >> 16) & 0x7fffu) != 0) {
++				continue;
++			}
++			cb = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_S2CR(i)) & 0xffu;
++			hakios_smmu_cbv = ml_io_map(HAKIOS_SMMU_GR0_PA + numpage * page + cb * page, 0x1000);
++			printf("PANDORA SMMU: display sid %x cb %u map %d (page %x numpage %u)\n",
++			    HAKIOS_SMMU_SID, cb, hakios_smmu_cbv != 0, page, numpage);
++			break;
++		}
++	}
++	(void)hakios_smmu_sample();
++	hakios_smmu_line("HDR");
++	printf("PANDORA SMMU: sampler on\n");
++	if (kernel_thread_start_priority(hakios_smmu_thread, NULL, BASEPRI_KERNEL, &thread) ==
++	    KERN_SUCCESS) {
 +		thread_deallocate(thread);
 +	}
 +}
