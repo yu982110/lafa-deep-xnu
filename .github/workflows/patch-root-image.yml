@@ -3,6 +3,10 @@ name: patch-root-image
 on:
   workflow_dispatch:
     inputs:
+      apply_tweaks:
+        description: "run ci/sweet-root-tweaks.py on the mounted root (true/false)"
+        required: false
+        default: "false"
       base_tag:
         description: "base release tag (e.g. iosroot-v2)"
         required: true
@@ -77,6 +81,9 @@ jobs:
             sudo rm -rf "/mnt/img${p}"
           done
           sudo sync
+          if [ "${{ inputs.apply_tweaks }}" = "true" ]; then
+            sudo python3 ci/sweet-root-tweaks.py /mnt/img
+          fi
           sudo umount /mnt/img
 
       - name: Recompress and split
