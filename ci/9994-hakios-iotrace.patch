@@ -252,7 +252,7 @@
  #include <mach/arm/thread_status.h>
  #include <arm64/proc_reg.h>
  #include <kdp/kdp_dyld.h>
-@@ -642,3 +645,923 @@
+@@ -642,3 +645,918 @@
  		thread_deallocate(thread);
  	}
  }
@@ -1016,19 +1016,14 @@
 +		}
 +		s2cr = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_S2CR(i));
 +		cb = s2cr & 0xffu;
-+		/* 9994 v6: the CBAR register holds the context bank's address; use it when plausible
-+		 * (the 0x1f000 measured on lafa is where CB3 really is, while numpage*page+cb*page is not). */
-+		{
++		/* 9994 v8: address the CB by the page formula (numpage*page + cb*page), the way the port's
++		 * own pandora_dpu.c probe does. v6 tried the CBAR value instead (0x1f000 on lafa) and the
++		 * read of that page took an external abort (Kernel data abort, esr 0x96000010) once the
++		 * SMMU power state changed, which panicked the machine from inside this sampler. */
++		cb_off = cb_base + cb * page;
++		if (hakios_smmu_gr1 != 0) {
 +			uint32_t cbar = hakios_smmu_rd(hakios_smmu_gr1, HAKIOS_SMMU_CBAR + 4u * cb);
-+			uint32_t formula = cb_base + cb * page;
-+			cb_off = formula;
-+			if ((cbar & 0xfffu) == 0 && hakios_smmu_cbv(cbar) != 0) {
-+				cb_off = cbar;
-+			}
-+			if (hakios_smmu_gr1 != 0) {
-+				printf("PANDORA SMMU: cb %u cbar %x formula %x -> off %x%s\n", cb, cbar, formula, cb_off,
-+				    cb_off == cbar ? " (cbar)" : " (formula)");
-+			}
++			printf("PANDORA SMMU: cb %u cbar %x (not used) formula %x\n", cb, cbar, cb_off);
 +		}
 +		if (hakios_smmu_cbv(cb_off) == 0 || hakios_smmu_gr1 == 0) {
 +			printf("PANDORA SMMU: smr %u cb %u off %x out of range\n", i, cb, cb_off);
@@ -1231,38 +1226,3 @@
 +	*mode = pidle_mode;
 +}
 +#endif /* PANDORA */
---- a/osfmk/kern/debug.c
-+++ b/osfmk/kern/debug.c
-@@ -1288,6 +1288,18 @@
- 		}
- 		paniclog_append_noflush("\n");
- 	}
-+#if defined(PANDORA)
-+	/*
-+	 * 9994 v7 (HAKIOS-PANICLOG): the panic string has just been printed to the console, which
-+	 * is the ring bsd/dev/sweet_ufs.c keeps; flush that ring to the persistent log now, while
-+	 * the machine is still in the panic path. A hyp-level reset leaves no such text (the log
-+	 * just stops), so this tells the two apart.
-+	 */
-+	{
-+		extern bool pandora_log_sync(void);
-+		(void)pandora_log_sync();
-+	}
-+#endif /* PANDORA */
- #if defined(__x86_64__)
- 	else if (((debugger_current_op == DBOP_DEBUGGER) && debugger_is_panic)) {
- 		paniclog_append_noflush("Debugger called: <%s>\n", debugger_message ? debugger_message : "");
-@@ -1460,6 +1472,13 @@
- 	}
- 
- 	paniclog_append_noflush("\nPlease go to https://panic.apple.com to report this panic\n");
-+#if defined(PANDORA)
-+	/* 9994 v7: one more flush with the whole report (backtrace, zone info, ...) in the ring. */
-+	{
-+		extern bool pandora_log_sync(void);
-+		(void)pandora_log_sync();
-+	}
-+#endif /* PANDORA */
- 	panic_spin_forever();
- }
- 
