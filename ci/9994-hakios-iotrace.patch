@@ -252,7 +252,7 @@
  #include <mach/arm/thread_status.h>
  #include <arm64/proc_reg.h>
  #include <kdp/kdp_dyld.h>
-@@ -642,3 +645,686 @@
+@@ -642,3 +645,784 @@
  		thread_deallocate(thread);
  	}
  }
@@ -792,78 +792,140 @@
 +/*
 + * 9994 v4 (HAKIOS-SMMUFAULT): poll the apps SMMU's fault registers from the kernel.
 + *
-+ * osfmk/arm/pandora_dpu.c (patch 0215) already reads the apps SMMU (MMU-500, 0x15000000) at boot:
-+ * the display stream SID 0x800 context's FSR/FAR and the walk.  If a stage-2/DMA fault is what
-+ * takes the VM down while every CPU is idle, the same registers change before the reset, so a
-+ * 200 ms sampler of the global fault registers (GFSR/GFSYNR0..2, SID and context of any fault) and
-+ * of the display context's FSR/FAR puts the SMMU's last fault in the persistent log.
++ * The port's own drivers already read this MMU-500 (apps-smmu@15000000, DT reg size 0x100000):
++ * pandora_dpu.c reads SMR/S2CR/the display context through the same layout, and fuxi_wlan.c
++ * spells out the fault register offsets:
 + *
-+ * hakios_smmufault=1 turns it on.  The registers are read through ml_io_map exactly as the boot
-+ * probe does; nothing is written.
++ *   GR0: sCR0 0x00, sGFSR 0x48, sGFSYNR0 0x50, sGFSYNR1 0x54 (SID), sGFSYNR2 0x58
++ *   GR1: CBAR 4*cb, CBA2R 0x800+4*cb, CBFRSYNRA 0x400+4*cb
++ *   CB:  SCTLR 0x00, FSR 0x58 (fault bits 0xc00001fe), FAR 0x60/0x64, FSYNR0 0x68, FSYNR1 0x6c
++ *
++ * If a DMA stage-2/translation fault is what takes the VM down while the CPUs are idle, these
++ * registers change before the reset (the SMMU records the fault even when the hypervisor then
++ * handles it).  A 200 ms sampler of the global fault registers plus the display stream's context
++ * (SID 0x800, the DPU) and CBFRSYNRA puts the fault and its SID in the persistent log.
++ *
++ * hakios_smmufault=1 turns it on.  Reads only, through ml_io_map, exactly as the port's probes do.
 + */
 +#define HAKIOS_SMMU_GR0_PA      0x15000000u
++#define HAKIOS_SMMU_MAP_SIZE    0x100000u       /* DT apps-smmu reg */
++#define HAKIOS_SMMU_IDR0        0x20u
 +#define HAKIOS_SMMU_IDR1        0x24u
-+#define HAKIOS_SMMU_GFSR        0x28u
-+#define HAKIOS_SMMU_GFSYNR0     0x30u
-+#define HAKIOS_SMMU_GFSYNR1     0x34u
-+#define HAKIOS_SMMU_GFSYNR2     0x38u
++#define HAKIOS_SMMU_SGFSR       0x48u
++#define HAKIOS_SMMU_GFSYNR0     0x50u
++#define HAKIOS_SMMU_GFSYNR1     0x54u
++#define HAKIOS_SMMU_GFSYNR2     0x58u
++#define HAKIOS_SMMU_CBAR        0x000u
++#define HAKIOS_SMMU_CBFRSYNRA   0x400u
 +#define HAKIOS_SMMU_SMR(n)      (0x800u + 4u * (n))
 +#define HAKIOS_SMMU_S2CR(n)     (0xC00u + 4u * (n))
-+#define HAKIOS_SMMU_SID         0x800u
++#define HAKIOS_SMMU_CB_SCTLR    0x00u
 +#define HAKIOS_SMMU_CB_FSR      0x58u
 +#define HAKIOS_SMMU_CB_FAR      0x60u
-+#define HAKIOS_SMMU_CB_SCTLR    0x00u
++#define HAKIOS_SMMU_CB_FSYNR0   0x68u
++#define HAKIOS_SMMU_CB_FSYNR1   0x6Cu
++#define HAKIOS_SMMU_FSR_FAULT   0xC00001FEu
++#define HAKIOS_SMMU_SID_DISPLAY 0x800u
 +#define HAKIOS_SMMU_PERIOD_MS   200u
-+#define HAKIOS_SMMU_WORDS       8u
++#define HAKIOS_SMMU_LINES       12u
++
++typedef struct hakios_smmu_stream {
++	uint32_t smr;
++	uint32_t s2cr;
++	uint32_t cb;
++	uint32_t cb_off;
++} hakios_smmu_stream_t;
 +
 +static int hakios_smmu_on;
 +static vm_offset_t hakios_smmu_gr0;
-+static vm_offset_t hakios_smmu_cbv;
-+static uint32_t hakios_smmu_prev[HAKIOS_SMMU_WORDS];
++static vm_offset_t hakios_smmu_gr1;
++static uint32_t hakios_smmu_gr1_off;
++static uint32_t hakios_smmu_nsmr;
++static uint32_t hakios_smmu_page;
++static uint32_t hakios_smmu_numpage;
++static hakios_smmu_stream_t hakios_smmu_streams[48];
++static uint32_t hakios_smmu_nstreams;
++static uint32_t hakios_smmu_sel;         /* index in streams[] used for the CB snapshot */
++static uint32_t hakios_smmu_prev[HAKIOS_SMMU_LINES];
 +static int hakios_smmu_prev_valid;
 +static uint32_t hakios_smmu_chan;
++
++static uint32_t
++hakios_smmu_rd(vm_offset_t base, uint32_t off)
++{
++	return hakios_hypm_word(base, off);
++}
++
++static vm_offset_t
++hakios_smmu_cbv(uint32_t off)
++{
++	if (off + 0x1000u > HAKIOS_SMMU_MAP_SIZE) {
++		return 0;
++	}
++	return hakios_smmu_gr0 + off;
++}
++
++static void
++hakios_smmu_snapshot(uint32_t *v)
++{
++	hakios_smmu_stream_t *s = hakios_smmu_sel < hakios_smmu_nstreams ?
++	    &hakios_smmu_streams[hakios_smmu_sel] : NULL;
++	vm_offset_t cbv = s ? hakios_smmu_cbv(s->cb_off) : 0;
++
++	v[0] = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_SGFSR);
++	v[1] = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR0);
++	v[2] = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR1);
++	v[3] = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR2);
++	if (cbv != 0 && hakios_smmu_gr1 != 0) {
++		v[4] = hakios_smmu_rd(cbv, HAKIOS_SMMU_CB_SCTLR);
++		v[5] = hakios_smmu_rd(cbv, HAKIOS_SMMU_CB_FSR);
++		v[6] = hakios_smmu_rd(cbv, HAKIOS_SMMU_CB_FAR);
++		v[7] = hakios_smmu_rd(cbv, HAKIOS_SMMU_CB_FAR + 4u);
++		v[8] = hakios_smmu_rd(cbv, HAKIOS_SMMU_CB_FSYNR0);
++		v[9] = hakios_smmu_rd(cbv, HAKIOS_SMMU_CB_FSYNR1);
++		v[10] = hakios_smmu_rd(hakios_smmu_gr1, HAKIOS_SMMU_CBFRSYNRA + 4u * s->cb);
++		v[11] = hakios_smmu_rd(hakios_smmu_gr1, HAKIOS_SMMU_CBAR + 4u * s->cb);
++	} else {
++		for (uint32_t i = 4; i < HAKIOS_SMMU_LINES; i++) {
++			v[i] = 0;
++		}
++	}
++}
 +
 +static void
 +hakios_smmu_line(const char *tag)
 +{
-+	printf("PANDORA SMMU %s t%llu gfsr %x syn0 %x syn1 %x syn2 %x cbfsr %x far %llx sctlr %x\n",
++	uint32_t v[HAKIOS_SMMU_LINES];
++	hakios_smmu_stream_t *s = hakios_smmu_sel < hakios_smmu_nstreams ?
++	    &hakios_smmu_streams[hakios_smmu_sel] : NULL;
++
++	hakios_smmu_snapshot(v);
++	printf("PANDORA SMMU %s t%llu gfsr %x syn0 %x sid %x syn2 %x | stream %x cb %u sctlr %x fsr %x far %x:%x fsynr %x/%x cbfrsynra %x cbar %x\n",
 +	    tag, (unsigned long long)mach_absolute_time(),
-+	    (uint32_t)hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSR),
-+	    (uint32_t)hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR0),
-+	    (uint32_t)hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR1),
-+	    (uint32_t)hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR2),
-+	    hakios_smmu_cbv ? (uint32_t)hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FSR) : 0,
-+	    hakios_smmu_cbv ? ((uint64_t)hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FAR) |
-+	    ((uint64_t)hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FAR + 4u) << 32)) : 0,
-+	    hakios_smmu_cbv ? (uint32_t)hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_SCTLR) : 0);
++	    v[0], v[1], v[2], v[3],
++	    s ? s->smr : 0xffffffffu, s ? s->cb : 0xffffffffu,
++	    v[4], v[5], v[7], v[6], v[8], v[9], v[10], v[11]);
++	if ((v[5] & HAKIOS_SMMU_FSR_FAULT) != 0 || v[0] != 0) {
++		printf("PANDORA SMMU FAULT gfsr %x cb_fsr %x far %x:%x fsynr %x/%x sid %x\n",
++		    v[0], v[5], v[7], v[6], v[8], v[9], v[2]);
++	}
 +}
 +
 +static uint32_t
 +hakios_smmu_sample(void)
 +{
-+	uint32_t cur[HAKIOS_SMMU_WORDS];
++	uint32_t cur[HAKIOS_SMMU_LINES];
 +	int changed = 0;
 +
-+	cur[0] = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSR);
-+	cur[1] = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR0);
-+	cur[2] = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR1);
-+	cur[3] = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_GFSYNR2);
-+	if (hakios_smmu_cbv) {
-+		cur[4] = hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FSR);
-+		cur[5] = hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FAR);
-+		cur[6] = hakios_hypm_word(hakios_smmu_cbv, HAKIOS_SMMU_CB_FAR + 4u);
-+	} else {
-+		cur[4] = cur[5] = cur[6] = 0;
-+	}
-+	cur[7] = 0;
++	hakios_smmu_snapshot(cur);
 +	if (!hakios_smmu_prev_valid) {
 +		hakios_smmu_prev_valid = 1;
-+		for (uint32_t i = 0; i < HAKIOS_SMMU_WORDS; i++) {
++		for (uint32_t i = 0; i < HAKIOS_SMMU_LINES; i++) {
 +			hakios_smmu_prev[i] = cur[i];
 +		}
 +		return 1;
 +	}
-+	for (uint32_t i = 0; i < HAKIOS_SMMU_WORDS; i++) {
++	for (uint32_t i = 0; i < HAKIOS_SMMU_LINES; i++) {
 +		if (cur[i] != hakios_smmu_prev[i]) {
 +			changed = 1;
 +			hakios_smmu_prev[i] = cur[i];
@@ -895,7 +957,7 @@
 +hakios_smmu_start(void)
 +{
 +	thread_t thread;
-+	uint32_t w = 0, idr1, cb;
++	uint32_t w = 0, idr0, idr1, page, numpage, cb_base, n;
 +
 +	if (hakios_smmu_on) {
 +		return;
@@ -904,34 +966,70 @@
 +	if (!hakios_smmu_on) {
 +		return;
 +	}
-+	hakios_smmu_gr0 = ml_io_map(HAKIOS_SMMU_GR0_PA, 0x1000);
++	hakios_smmu_gr0 = ml_io_map(HAKIOS_SMMU_GR0_PA, HAKIOS_SMMU_MAP_SIZE);
 +	if (hakios_smmu_gr0 == 0) {
-+		printf("PANDORA SMMU: gr0 map failed\n");
++		printf("PANDORA SMMU: GR0 map failed\n");
 +		hakios_smmu_on = 0;
 +		return;
 +	}
-+	idr1 = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_IDR1);
-+	/* context banks: after the GR1 page (4/64 KB per IDR1[31]) and the GR2 pages */
-+	if (hakios_smmu_prev_valid == 0) {
-+		uint32_t page = (idr1 & (1u << 31)) ? 0x10000u : 0x1000u;
-+		uint32_t numpage = 1u << (((idr1 >> 28) & 7u) + 1u);
-+		/* find the display SID's context bank the same way the boot probe does */
-+		for (uint32_t i = 0; i < (hakios_hypm_word(hakios_smmu_gr0, 0x20) & 0xffu); i++) {
-+			uint32_t smr = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_SMR(i));
-+			if (!(smr & 0x80000000u) ||
-+			    ((HAKIOS_SMMU_SID ^ smr) & ~(smr >> 16) & 0x7fffu) != 0) {
-+				continue;
-+			}
-+			cb = hakios_hypm_word(hakios_smmu_gr0, HAKIOS_SMMU_S2CR(i)) & 0xffu;
-+			hakios_smmu_cbv = ml_io_map(HAKIOS_SMMU_GR0_PA + numpage * page + cb * page, 0x1000);
-+			printf("PANDORA SMMU: display sid %x cb %u map %d (page %x numpage %u)\n",
-+			    HAKIOS_SMMU_SID, cb, hakios_smmu_cbv != 0, page, numpage);
++	idr0 = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_IDR0);
++	idr1 = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_IDR1);
++	hakios_smmu_nsmr = idr0 & 0xffu;
++	page = (idr1 & (1u << 31)) ? 0x10000u : 0x1000u;
++	numpage = 1u << (((idr1 >> 28) & 7u) + 1u);
++	hakios_smmu_page = page;
++	hakios_smmu_numpage = numpage;
++	hakios_smmu_gr1_off = page;
++	hakios_smmu_gr1 = hakios_smmu_cbv(page);
++	cb_base = numpage * page;               /* what pandora_dpu.c addresses the CBs with */
++	printf("PANDORA SMMU: idr0 %x idr1 %x nsmr %u page %x numpage %u gr1 %x cb_base %x\n",
++	    idr0, idr1, hakios_smmu_nsmr, page, numpage,
++	    (uint32_t)hakios_smmu_gr1_off, cb_base);
++	if (idr0 == 0 || idr0 == 0xffffffffu) {
++		printf("PANDORA SMMU: IDR0 reads %x, registers not readable, global-only\n", idr0);
++		hakios_smmu_nsmr = 0;
++	}
++	hakios_smmu_nstreams = 0;
++	for (uint32_t i = 0; i < hakios_smmu_nsmr && hakios_smmu_nstreams < 48; i++) {
++		uint32_t smr = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_SMR(i));
++		uint32_t s2cr, cb, cb_off;
++		hakios_smmu_stream_t *st;
++
++		if (!(smr & 0x80000000u)) {
++			continue;
++		}
++		s2cr = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_S2CR(i));
++		cb = s2cr & 0xffu;
++		cb_off = cb_base + cb * page;
++		if (hakios_smmu_cbv(cb_off) == 0 || hakios_smmu_gr1 == 0) {
++			printf("PANDORA SMMU: smr %u cb %u off %x out of range\n", i, cb, cb_off);
++			continue;
++		}
++		st = &hakios_smmu_streams[hakios_smmu_nstreams++];
++		st->smr = smr;
++		st->s2cr = s2cr;
++		st->cb = cb;
++		st->cb_off = cb_off;
++	}
++	hakios_smmu_sel = 0;
++	for (n = 0; n < hakios_smmu_nstreams; n++) {
++		uint32_t sid = hakios_smmu_streams[n].smr & 0x7fffu;
++		if (sid == HAKIOS_SMMU_SID_DISPLAY) {
++			hakios_smmu_sel = n;
 +			break;
 +		}
 +	}
++	if (n == hakios_smmu_nstreams && hakios_smmu_nstreams == 0) {
++		printf("PANDORA SMMU: no enabled stream read (nsmr %u)\n", hakios_smmu_nsmr);
++	}
++	for (n = 0; n < hakios_smmu_nstreams && n < 12u; n++) {
++		hakios_smmu_stream_t *st = &hakios_smmu_streams[n];
++		printf("PANDORA SMMU: stream %u sid %x mask %x s2cr %x cb %u type %u%s\n",
++		    n, st->smr & 0x7fffu, (st->smr >> 16) & 0x7fffu, st->s2cr, st->cb,
++		    (st->s2cr >> 16) & 3u, n == hakios_smmu_sel ? " (selected)" : "");
++	}
 +	(void)hakios_smmu_sample();
 +	hakios_smmu_line("HDR");
-+	printf("PANDORA SMMU: sampler on\n");
 +	if (kernel_thread_start_priority(hakios_smmu_thread, NULL, BASEPRI_KERNEL, &thread) ==
 +	    KERN_SUCCESS) {
 +		thread_deallocate(thread);
