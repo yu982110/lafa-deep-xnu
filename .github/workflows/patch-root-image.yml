@@ -48,9 +48,12 @@ jobs:
           set -eux
           B="${{ inputs.base_tag }}"
           mkdir -p /tmp/img && cd /tmp/img
-          for p in part00 part01 part02; do
-            curl -L --retry 3 -o root.img.zst.$p "https://github.com/${{ github.repository }}/releases/download/$B/root.img.zst.$p"
+          export GH_TOKEN="${{ github.token }}"
+          for try in 1 2 3; do
+            gh release download "$B" --repo "${{ github.repository }}" --pattern 'root.img.zst.part*' --dir . --clobber && break
+            echo "download attempt $try failed, retrying"; sleep 15
           done
+          ls -lh
           cat root.img.zst.part* > root.img.zst
           zstd -d -T0 -f root.img.zst -o root.img
           ls -lh root.img
