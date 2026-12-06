@@ -108,15 +108,81 @@
  	/* Main screen touch, Synaptics TouchComm (bsd/dev/pandora_touch.c). */
  	pandora_touch_init();
  	/* Speaker amplifiers, I2C probe only (bsd/dev/pandora_amp.c). */
-@@ -2194,6 +2197,8 @@
+@@ -1776,6 +1779,7 @@
+     __asm__ volatile("dsb sy" ::: "memory");
+ #endif
+ 	os_atomic_add(&sweet_log_done, (uint64_t)size, release);
++	hakios_live_note(at + (uint64_t)size);
+ }
+ 
+ /* 0208: each line starts with "[ssssss.mmm] ", the time since the first log byte. */
+@@ -2194,6 +2198,9 @@
  	nanoseconds_to_absolutetime((uint64_t)iostats * NSEC_PER_SEC, &io_every);
  	for (;;) {
  		(void)tsleep(&pl_chan, PZERO, "pandoralog", hz * (int)secs);
++		hakios_live_beat();
 +		/* 9994 PD-TRACE: print the newly sampled entries into the console ring before the flush. */
 +		pd_trace_dump();
  		lck_mtx_lock(&sweet_ufs_lock);
  		uint64_t now = mach_absolute_time();
  		if (io_every && now - io_last >= io_every) {
+@@ -2450,3 +2457,56 @@
+ }
+ #endif /* PANDORA */
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
++#if defined(PANDORA)
++/*
++ * HAKIOS-KERNEL-LIVE: publish the console ring to a watching loader (magic "XNULIVE!"), so the
++ * loader can drain the kernel log every second and keep the tail (and any panic text) on the
++ * partition even when the machine is reset from EL2/EL3 without reaching the kernel's own flush.
++ * The layout must match struct kernel_live in xnuloader/loader.c.
++ */
++struct hakios_kernel_live {
++	uint64_t magic;                 /* "XNULIVE!" */
++	uint64_t heartbeat;             /* goes up while the kernel is alive */
++	uint64_t log, log_len, log_ring_at, log_wrapped;
++	uint64_t log_head, log_ring;
++	uint64_t recording, stop;
++	uint64_t magic2;                /* "XNULIVE2" */
++	uint64_t sound, stage;
++};
++
++static uint32_t hakios_live_len32;
++static uint32_t hakios_live_ring_at32;
++static uint8_t hakios_live_wrapped8;
++static uint64_t hakios_live_heartbeat;
++
++static struct hakios_kernel_live hakios_live __attribute__((used)) = {
++	.magic = 0x214556494c4e5558ULL,         /* "XNULIVE!" little-endian */
++	.heartbeat = 0,
++	.log = (uint64_t)(uintptr_t)&sweet_log_ring,
++	.log_len = (uint64_t)(uintptr_t)&hakios_live_len32,
++	.log_ring_at = (uint64_t)(uintptr_t)&hakios_live_ring_at32,
++	.log_wrapped = (uint64_t)(uintptr_t)&hakios_live_wrapped8,
++	.log_head = 0,
++	.log_ring = SWEET_LOG_SIZE,
++	.recording = 0,
++	.stop = 0,
++	.magic2 = 0x324556494c4e5558ULL,        /* "XNULIVE2" little-endian */
++	.sound = 0,
++	.stage = 0,
++};
++
++static inline void
++hakios_live_note(uint64_t total)
++{
++	hakios_live_len32 = (uint32_t)total;
++	hakios_live_ring_at32 = (uint32_t)(total & (SWEET_LOG_SIZE - 1));
++	hakios_live_wrapped8 = total >= SWEET_LOG_SIZE;
++}
++
++static inline void
++hakios_live_beat(void)
++{
++	hakios_live_heartbeat++;
++	hakios_live.heartbeat = hakios_live_heartbeat;
++}
++#endif /* PANDORA */
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -111,6 +111,9 @@
