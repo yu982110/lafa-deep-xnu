@@ -105,7 +105,7 @@ jobs:
           sudo mount -t hfsplus -o loop,force "$W/root.img" /mnt/imgcheck
           ls -l /mnt/imgcheck/System/Library/Caches/com.apple.dyld/ | head -8
           ls -l /mnt/imgcheck/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | head -8
-          SZ=$(sudo stat -c%s /mnt/imgcheck/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.28.dyldlinkedit)
+          SZ=$(sudo stat -c%s /mnt/imgcheck/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.01)
           echo "dyldlinkedit size: $SZ"
           [ "$SZ" -gt 100000000 ]
           sudo umount /mnt/imgcheck
