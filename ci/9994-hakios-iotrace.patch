@@ -1,15 +1,17 @@
 --- /dev/null
 +++ b/osfmk/arm/pd_trace.h
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,88 @@
 +/*
 + * PD-TRACE (patch 9994): a per-CPU live record of the kernel's scene for the minutes before a silent
 + * hypervisor reset. Every sampling point (the 200 ms tick, execve, AKS, NVRAM writes, pmap failures, GIC
-+ * interrupts) writes one fixed-size entry to this CPU's ring: the time, the thread and pid, the
++ * interrupts) writes one fixed-size entry to that CPU's ring: the time, the thread and pid, the
 + * registers (pc/lr/sp and up to PD_STACK_FRAMES kernel frame return addresses) and two best-effort
-+ * kernel-thread slots. The writer is lock-free (seqlock, one writer per CPU at a time), takes no lock,
-+ * allocates nothing and never prints; bsd/dev/sweet_ufs.c's log thread prints the rings into the
-+ * persistent console log at each flush (pd_trace_dump). Boot-arg hakios_trace=1 turns the sampler on
-+ * (pd_trace_start, called by sweet_ufs_init).
++ * kernel-thread slots. The tick samples every online CPU in that CPU's own interrupt context (cpu_xcall),
++ * so its entries are the active threads of all CPUs, not the sampler's. The writer is lock-free
++ * (seqlock, atomic slot allocation), takes no lock, allocates nothing and never prints;
++ * bsd/dev/sweet_ufs.c's log thread prints the entries not yet printed (pd_trace_dump) into the persistent
++ * console log at each flush. Boot-arg hakios_trace=1 turns the sampler on (pd_trace_start, called by
++ * sweet_ufs_init).
 + */
 +#ifndef _PD_TRACE_H_
 +#define _PD_TRACE_H_
@@ -28,7 +30,7 @@
 +#define PD_KTHREAD_SLOTS  2
 +
 +enum pd_evt_type {
-+	PD_EVT_PERIODIC     = 1,
++	PD_EVT_PERIODIC     = 1,        /* all CPUs, every 200 ms (each CPU's active thread) */
 +	PD_EVT_EXEC_ENTER   = 2,
 +	PD_EVT_EXEC_RET     = 3,
 +	PD_EVT_SPAWN_ENTER  = 4,
@@ -63,7 +65,7 @@
 +	uint64_t ts;
 +	uint64_t thread;
 +	int32_t  pid;
-+	uint32_t flags;                 /* bit0: taken in an interrupt, bit1: preemption off */
++	uint32_t flags;                 /* bit0: taken in an interrupt, bit1: preemption off, bit2: 0 (no arm64 in_exception test) */
 +	uint64_t arg0, arg1;
 +	pd_frame_t active;
 +	pd_kthread_slot_t kth[PD_KTHREAD_SLOTS];
@@ -250,7 +252,7 @@
  #include <mach/arm/thread_status.h>
  #include <arm64/proc_reg.h>
  #include <kdp/kdp_dyld.h>
-@@ -642,3 +645,233 @@
+@@ -642,3 +645,275 @@
  		thread_deallocate(thread);
  	}
  }
@@ -258,21 +260,24 @@
 +
 +/*
 + * 9994 PD-TRACE: the live scene sampler (osfmk/arm/pd_trace.h). hakios_trace=1 starts a kernel thread
-+ * that samples its own CPU every PD_PERIODIC_MS; execve, AKS, NVRAM writes, pmap failures and GIC
-+ * interrupts call pd_sample too. One sample is one fixed entry in that CPU's ring (a seqlock: seq is odd
-+ * while it is written, even when valid), so the sampling path takes no lock, allocates nothing and never
-+ * prints. bsd/dev/sweet_ufs.c's pl_thread calls pd_trace_dump at each flush: the entries still valid are
-+ * printed to the console ring ("PANDORA PD ..."), which pl_flush writes to the persistent log. The rings
-+ * are static BSS (8 x ~55 KiB).
++ * that every PD_PERIODIC_MS walks the online CPUs and, as the profiler above does, has every one of
++ * them run pd_sample(PD_EVT_PERIODIC) in its own interrupt context (cpu_xcall): the sample is then that
++ * CPU's active thread and its interrupted state, not the sampler's. execve, AKS, NVRAM writes, pmap
++ * failures and GIC interrupts call pd_sample too. One sample is one fixed entry in that CPU's ring (a
++ * seqlock: seq is odd while it is written, even when valid), so the sampling path takes no lock,
++ * allocates nothing and never prints. bsd/dev/sweet_ufs.c's pl_thread calls pd_trace_dump at each
++ * flush: only the entries not yet printed are printed to the console ring ("PANDORA PD ..."), which
++ * pl_flush writes to the persistent log. The rings are static BSS (8 x ~55 KiB).
 + */
 +#define PD_PERIODIC_MS   200
-+#define PD_DUMP_LINES    16             /* newest entries per CPU per flush; the persistent log keeps only its tail */
++#define PD_DUMP_LINES    16             /* newest unprinted entries per CPU per flush; the log keeps only its tail */
 +
 +pd_cpu_ring_t pd_rings[PD_MAX_CPUS];
 +
 +static int pd_trace_on;                 /* hakios_trace=1, cached by pd_trace_start() */
-+static uint32_t pd_dumped[PD_MAX_CPUS]; /* the samples already printed, per CPU */
++static uint32_t pd_last_dumped[PD_MAX_CPUS]; /* this CPU ring's wr_seq at its last dump (dump de-duplication) */
 +static uint32_t pd_periodic_chan;
++static int pd_xcall_param = 1;          /* cpu_xcall() refuses a NULL parameter */
 +
 +/* The kernel frame records from fp, inside the thread's own kernel stack only. */
 +static void
@@ -294,9 +299,10 @@
 +}
 +
 +/*
-+ * In pd_sample(): the interrupted state when the sample was taken in an interrupt (GIC), else the
-+ * thread's saved user registers (its last kernel entry, as pstacks_dump reads them) plus the live
-+ * kernel call chain of this sample. kernel_pc is the sampling point's return address.
++ * In pd_sample(): the interrupted state when the sample was taken in an interrupt (a GIC handler, or
++ * this sampler's cpu_xcall on a remote CPU: there current_thread() is the interrupted thread), else
++ * the running thread's saved user registers (its last kernel entry, as pstacks_dump reads them) plus
++ * the live kernel call chain of this sample. kernel_pc is the sampling point's return address.
 + */
 +static void
 +pd_capture_frame(pd_frame_t *f, uint32_t *flags, uint64_t kernel_pc)
@@ -357,6 +363,8 @@
 +	}
 +	kernel_pc = (uint64_t)(uintptr_t)__builtin_return_address(0);
 +	r = &pd_rings[cpu];
++	/* Atomic allocation: this ring is written by this CPU's own samples and by the periodic sampler
++	 * when it cpu_xcalls this CPU; the seqlock per entry keeps readers safe either way. */
 +	n = __atomic_add_fetch(&r->wr_seq, 1, __ATOMIC_RELAXED) - 1;
 +	e = &r->evt[n % PD_RING_SZ];
 +	__atomic_store_n(&e->seq, (uint32_t)(2 * n + 1), __ATOMIC_RELAXED);
@@ -388,17 +396,45 @@
 +	__atomic_store_n(&e->seq, (uint32_t)(2 * n + 2), __ATOMIC_RELEASE);
 +}
 +
++/* The periodic sampler's cpu_xcall handler: in the target CPU's interrupt context, so current_thread()
++ * is the thread that CPU interrupted and cpu_int_state is its interrupted state. */
++static void
++pd_sample_cpu(void *arg)
++{
++	(void)arg;
++	pd_sample(PD_EVT_PERIODIC, 0, 0);
++}
++
 +static void
 +pd_periodic_thread(__unused void *arg, __unused wait_result_t wr)
 +{
++	int max_cpu = ml_get_max_cpu_number();
++
 +	(void)arg;
 +	(void)wr;
-+	printf("PANDORA PD-TRACE: sampling this CPU every %u ms (hakios_trace=1)\n", PD_PERIODIC_MS);
++	if (max_cpu > PD_MAX_CPUS - 1) {
++		max_cpu = PD_MAX_CPUS - 1;
++	}
++	printf("PANDORA PD-TRACE: sampling every CPU's active thread every %u ms (hakios_trace=1)\n", PD_PERIODIC_MS);
 +	for (;;) {
 +		assert_wait_timeout((event_t)(uintptr_t)&pd_periodic_chan, THREAD_UNINT, PD_PERIODIC_MS,
 +		    (uint32_t)NSEC_PER_MSEC);
 +		(void)thread_block(THREAD_CONTINUE_NULL);
-+		pd_sample(PD_EVT_PERIODIC, 0, 0);
++		for (int cpu = 0; cpu <= max_cpu; cpu++) {
++			cpu_data_t *cd;
++
++			if (cpu == cpu_number()) {
++				/* This CPU's active thread is this thread: sample it here, no IPI needed. */
++				pd_sample_cpu(&pd_xcall_param);
++				continue;
++			}
++			cd = cpu_datap(cpu);
++			if (cd == NULL || !cd->cpu_running) {
++				continue;       /* a CPU that was never started: cpu_xcall would panic or time out */
++			}
++			/* On that CPU, in its interrupt context, current_thread() is the thread to sample. */
++			(void)cpu_xcall(cpu, pd_sample_cpu, &pd_xcall_param);
++		}
 +	}
 +}
 +
@@ -446,7 +482,12 @@
 +	printf("%s\n", line);
 +}
 +
-+/* Called by bsd/dev/sweet_ufs.c's pl_thread before each flush: the newest entries of every CPU ring. */
++/*
++ * Called by bsd/dev/sweet_ufs.c's pl_thread before each flush. pd_last_dumped[cpu] is the ring's
++ * wr_seq at that CPU's last dump, so only the entries sampled since then are printed: a flush never
++ * repeats the previous one's lines. If more than PD_DUMP_LINES arrived since, only the newest
++ * PD_DUMP_LINES are printed (the persistent log keeps only its tail anyway).
++ */
 +void
 +pd_trace_dump(void)
 +{
@@ -458,15 +499,18 @@
 +	for (cpu = 0; cpu < PD_MAX_CPUS; cpu++) {
 +		pd_cpu_ring_t *r = &pd_rings[cpu];
 +		uint32_t wr = __atomic_load_n(&r->wr_seq, __ATOMIC_ACQUIRE);
-+		uint32_t from = pd_dumped[cpu], n;
++		uint32_t from = pd_last_dumped[cpu], n;
 +
++		if (wr == from) {
++			continue;               /* nothing new on this CPU since the last flush */
++		}
 +		if (wr - from > PD_DUMP_LINES) {
 +			from = wr - PD_DUMP_LINES;
 +		}
 +		if (wr - from > PD_RING_SZ) {
 +			from = wr - PD_RING_SZ;
 +		}
-+		pd_dumped[cpu] = wr;
++		pd_last_dumped[cpu] = wr;
 +		for (n = from; n != wr; n++) {
 +			pd_evt_t tmp;
 +			const pd_evt_t *e = &r->evt[n % PD_RING_SZ];
