@@ -129,7 +129,7 @@
  #include <sys/spawn_internal.h>
  #include <sys/process_policy.h>
  #include <sys/codesign.h>
-@@ -5103,11 +5106,17 @@
+@@ -5085,11 +5088,17 @@
  
  	memoryshot(VM_EXECVE, DBG_FUNC_NONE);
  
@@ -252,7 +252,7 @@
  #include <mach/arm/thread_status.h>
  #include <arm64/proc_reg.h>
  #include <kdp/kdp_dyld.h>
-@@ -642,3 +645,275 @@
+@@ -642,3 +645,518 @@
  		thread_deallocate(thread);
  	}
  }
@@ -527,6 +527,249 @@
 +		}
 +	}
 +}
++#endif /* PANDORA */
++
++#if defined(PANDORA)
++
++/*
++ * 9994 v3 (HAKIOS-HYPM / HAKIOS-GHWDT): the hypervisor's own state, read from the kernel, every 200 ms.
++ *
++ * The Android device tree's /soc/tz-log@14680720 node (reg 0x14680720 + 0x3000) says where the
++ * boot chain leaves the hypervisor's log/debug buffer: the u32 at IMEM 0x14680720+0x410 is the
++ * buffer's physical address, the u32 at +0x414 its size (the same pair the loader's hyplog_dump
++ * reads, and the tz_log driver's /proc/tzdbg/hyp_general parses).  The buffer starts with a
++ * "hypm" header (magic 0x6879706d) carrying the hypervisor's stage-2 fault counter and per-CPU
++ * warmboot counters.  A stage-2 fault is the leading candidate for a silent VM reset, so the
++ * header goes into the persistent log before the reset: the last lines then say whether the
++ * counter was moving.  A second, read-only SMC sample (Gunyah WDT status, 0x86000006, the FID
++ * the loader and patch 9996 already call) records whether a hypervisor watchdog is armed and how
++ * long since its last ping -- the other candidate for a reset EL1 never sees.
++ *
++ * All reads are read-only and bounded.  hakios_hypm=1 / hakios_ghwdt=1 turn the two samplers on;
++ * a wrong magic (or a map failure) prints one line and stops the sampler instead of guessing.
++ */
++#define HYPM_MAGIC              0x6879706du
++#define HYPM_IMEM_PA            0x14680720ULL
++#define HYPM_IMEM_PAGE          (HYPM_IMEM_PA & ~0xFFFULL)
++#define HYPM_ADDR_OFF           0x410u  /* u32 pa of the hypervisor buffer */
++#define HYPM_SIZE_OFF           0x414u  /* u32 size of it */
++#define HYPM_HEAD_WORDS         32u             /* the header we print: 128 bytes */
++#define HYPM_SCAN_WORDS         16384u          /* magic search window when the header is displaced */
++#define HYPM_MAX_SIZE           0x200000u
++#define HYPM_PERIOD_MS          200u
++#define HYPM_HEARTBEAT_MS       5000u
++#define HYPM_WDT_FID            0x86000006ULL   /* Gunyah WDT status, read-only */
++#define HYPM_WDT_PERIOD_MS      1000u
++
++static int hakios_hypm_on;
++static int hakios_ghwdt_on;
++static vm_offset_t hakios_hypm_va;
++static uint32_t hakios_hypm_off;        /* buffer's start offset inside the mapped page */
++static uint32_t hakios_hypm_words;
++static uint32_t hakios_hypm_prev[HYPM_HEAD_WORDS];
++static int hakios_hypm_prev_valid;
++static uint32_t hakios_hypm_chan;
++static uint32_t hakios_hypm_periodic_chan;
++
++static uint32_t
++hakios_hypm_word(vm_offset_t va, uint32_t off)
++{
++	return *(volatile uint32_t *)(va + off);
++}
++
++static void
++hakios_hypm_line(const char *tag, const uint32_t *w, uint32_t n, uint64_t ts, uint64_t extra)
++{
++	char line[512];
++	int at;
++
++	at = snprintf(line, sizeof(line), "PANDORA HYPM %s t%llu x%llx", tag,
++	    (unsigned long long)ts, (unsigned long long)extra);
++	for (uint32_t i = 0; i < n && at > 0 && at < (int)sizeof(line) - 12; i++) {
++		at += snprintf(line + at, sizeof(line) - at, " %x", w[i]);
++	}
++	if (at > 0) {
++		printf("%s\n", line);
++	}
++}
++
++/*
++ * Locate and validate the hypervisor header, once.  Returns the number of header words that can
++ * be read (0: sampler off) and leaves hakios_hypm_va/hakios_hypm_off set.
++ */
++static uint32_t
++hakios_hypm_locate(void)
++{
++	vm_offset_t imem, va;
++	uint32_t pa, size, magic = 0, off, words, n;
++	int found = 0;
++
++	imem = ml_io_map(HYPM_IMEM_PAGE, 0x1000);
++	if (imem == 0) {
++		printf("PANDORA HYPM: IMEM map failed\n");
++		return 0;
++	}
++	pa = hakios_hypm_word(imem, (uint32_t)(HYPM_IMEM_PA - HYPM_IMEM_PAGE) + HYPM_ADDR_OFF);
++	size = hakios_hypm_word(imem, (uint32_t)(HYPM_IMEM_PA - HYPM_IMEM_PAGE) + HYPM_SIZE_OFF);
++	ml_io_unmap(imem, 0x1000);
++	printf("PANDORA HYPM: imem says pa=%x size=%x\n", pa, size);
++	if (pa == 0 || pa == 0xffffffffu || size < 0x40u || size > HYPM_MAX_SIZE) {
++		printf("PANDORA HYPM: implausible, sampler off\n");
++		return 0;
++	}
++	off = pa & 0xFFFu;
++	if (size <= off + 0x40u) {              /* the header must fit in the mapped range */
++		printf("PANDORA HYPM: size %x too small for offset %x\n", size, off);
++		return 0;
++	}
++	va = ml_io_map((vm_offset_t)(pa & ~0xFFFu), (vm_size_t)(((pa & 0xFFFu) + size + 0xFFFu) & ~0xFFFu));
++	if (va == 0) {
++		printf("PANDORA HYPM: buffer map failed (pa=%x size=%x)\n", pa, size);
++		return 0;
++	}
++	magic = hakios_hypm_word(va, off);
++	if (magic != HYPM_MAGIC) {
++		/* the pointer may name the log body, the header may sit inside it: bounded search */
++		n = size / 4u;
++		if (n > HYPM_SCAN_WORDS) {
++			n = HYPM_SCAN_WORDS;
++		}
++		for (uint32_t i = 0; i < n; i++) {
++			if (hakios_hypm_word(va, off + i * 4u) == HYPM_MAGIC) {
++				off += i * 4u;
++				magic = HYPM_MAGIC;
++				found = 1;
++				break;
++			}
++		}
++		if (!found) {
++			printf("PANDORA HYPM: no hypm magic in pa=%x size=%x\n", pa, size);
++			ml_io_unmap(va, (((pa & 0xFFFu) + size + 0xFFFu) & ~0xFFFu));
++			return 0;
++		}
++	}
++	hakios_hypm_va = va;
++	hakios_hypm_off = off;
++	words = (size - off) / 4u;
++	if (words > HYPM_HEAD_WORDS) {
++		words = HYPM_HEAD_WORDS;
++	}
++	if (words < 3) {
++		words = 3;
++	}
++	for (uint32_t i = 0; i < words; i++) {
++		hakios_hypm_prev[i] = hakios_hypm_word(va, off + i * 4u);
++	}
++	hakios_hypm_prev_valid = 1;
++	printf("PANDORA HYPM: magic ok pa=%x size=%x off=%x words=%u\n", pa, size, off, words);
++	hakios_hypm_line("HDR", hakios_hypm_prev, words, 0, 0);
++	return words;
++}
++
++/* Read-only Gunyah watchdog status: prints one line per second and on every change. */
++static void
++hakios_ghwdt_sample(int force)
++{
++	static uint64_t last_r = ~0ULL, last_x1, last_x2, last_x3;
++	uint64_t x0 = HYPM_WDT_FID, x1 = 0, x2 = 0, x3 = 0;
++
++	__asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : :
++	    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
++	    "memory");
++	if (force || x0 != last_r || x1 != last_x1 || x2 != last_x2 || x3 != last_x3) {
++		printf("PANDORA GHWDT r%llx a%llx b%llx c%llx t%llu\n",
++		    (unsigned long long)x0, (unsigned long long)x1,
++		    (unsigned long long)x2, (unsigned long long)x3,
++		    (unsigned long long)mach_absolute_time());
++		last_r = x0;
++		last_x1 = x1;
++		last_x2 = x2;
++		last_x3 = x3;
++	}
++}
++
++static void
++hakios_ghwdt_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	for (;;) {
++		assert_wait_timeout((event_t)(uintptr_t)&hakios_hypm_chan, THREAD_UNINT,
++		    HYPM_WDT_PERIOD_MS, (uint32_t)NSEC_PER_MSEC);
++		(void)thread_block(THREAD_CONTINUE_NULL);
++		hakios_ghwdt_sample(0);
++	}
++}
++
++static void
++hakios_hypm_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	uint64_t last_beat = 0;
++
++	for (;;) {
++		uint32_t cur[HYPM_HEAD_WORDS];
++		uint64_t ts;
++		int changed = 0;
++
++		assert_wait_timeout((event_t)(uintptr_t)&hakios_hypm_periodic_chan, THREAD_UNINT,
++		    HYPM_PERIOD_MS, (uint32_t)NSEC_PER_MSEC);
++		(void)thread_block(THREAD_CONTINUE_NULL);
++		if (hakios_ghwdt_on) {
++			hakios_ghwdt_sample(0);
++		}
++		if (!hakios_hypm_prev_valid) {
++			continue;
++		}
++		for (uint32_t i = 0; i < hakios_hypm_words; i++) {
++			cur[i] = hakios_hypm_word(hakios_hypm_va, hakios_hypm_off + i * 4u);
++			if (cur[i] != hakios_hypm_prev[i]) {
++				changed = 1;
++			}
++		}
++		ts = mach_absolute_time();
++		if (changed) {
++			hakios_hypm_line("CHG", cur, hakios_hypm_words, ts, 0);
++			for (uint32_t i = 0; i < hakios_hypm_words; i++) {
++				hakios_hypm_prev[i] = cur[i];
++			}
++			last_beat = ts;
++		} else if (last_beat == 0 ||
++		    (ts - last_beat) >= (uint64_t)HYPM_HEARTBEAT_MS * 1000000ULL) {
++			hakios_hypm_line("HBT", cur, hakios_hypm_words, ts, 0);
++			last_beat = ts;
++		}
++	}
++}
++
++static void
++hakios_hypm_start(void)
++{
++	thread_t thread;
++	uint32_t w = 0;
++
++	if (hakios_hypm_on || hakios_ghwdt_on) {
++		return;
++	}
++	hakios_hypm_on = PE_parse_boot_argn("hakios_hypm", &w, sizeof(w)) && w != 0;
++	w = 0;
++	hakios_ghwdt_on = PE_parse_boot_argn("hakios_ghwdt", &w, sizeof(w)) && w != 0;
++	if (!hakios_hypm_on && !hakios_ghwdt_on) {
++		return;
++	}
++	printf("PANDORA HYPM: probe on (hypm=%d ghwdt=%d)\n", hakios_hypm_on, hakios_ghwdt_on);
++	if (hakios_hypm_on) {
++		hakios_hypm_words = hakios_hypm_locate();
++		if (hakios_hypm_words != 0 &&
++		    kernel_thread_start_priority(hakios_hypm_thread, NULL, BASEPRI_KERNEL,
++		    &thread) == KERN_SUCCESS) {
++			thread_deallocate(thread);
++		}
++	}
++	if (hakios_ghwdt_on &&
++	    kernel_thread_start_priority(hakios_ghwdt_thread, NULL, BASEPRI_KERNEL,
++	    &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
++
 +#endif /* PANDORA */
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
