@@ -1,16 +1,515 @@
---- a/osfmk/arm/io_map.c	2026-12-06 17:32:26.813308300 +0800
-+++ b/osfmk/arm/io_map.c	2026-12-06 17:32:26.829177500 +0800
-@@ -92,6 +92,13 @@
- 	vm_prot_t               prot,
- 	bool                    unmappable)
+--- /dev/null
++++ b/osfmk/arm/pd_trace.h
+@@ -0,0 +1,86 @@
++/*
++ * PD-TRACE (patch 9994): a per-CPU live record of the kernel's scene for the minutes before a silent
++ * hypervisor reset. Every sampling point (the 200 ms tick, execve, AKS, NVRAM writes, pmap failures, GIC
++ * interrupts) writes one fixed-size entry to this CPU's ring: the time, the thread and pid, the
++ * registers (pc/lr/sp and up to PD_STACK_FRAMES kernel frame return addresses) and two best-effort
++ * kernel-thread slots. The writer is lock-free (seqlock, one writer per CPU at a time), takes no lock,
++ * allocates nothing and never prints; bsd/dev/sweet_ufs.c's log thread prints the rings into the
++ * persistent console log at each flush (pd_trace_dump). Boot-arg hakios_trace=1 turns the sampler on
++ * (pd_trace_start, called by sweet_ufs_init).
++ */
++#ifndef _PD_TRACE_H_
++#define _PD_TRACE_H_
++
++#if defined(PANDORA)
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define PD_RING_SZ        256           /* entries per CPU, a power of two */
++#define PD_STACK_FRAMES   8             /* kernel frame return addresses per sample */
++#define PD_MAX_CPUS       8
++#define PD_KTHREAD_SLOTS  2
++
++enum pd_evt_type {
++	PD_EVT_PERIODIC     = 1,
++	PD_EVT_EXEC_ENTER   = 2,
++	PD_EVT_EXEC_RET     = 3,
++	PD_EVT_SPAWN_ENTER  = 4,
++	PD_EVT_SPAWN_RET    = 5,
++	PD_EVT_AKS_ENTER    = 6,
++	PD_EVT_AKS_RET      = 7,
++	PD_EVT_NVRAM_ENTER  = 8,
++	PD_EVT_NVRAM_RET    = 9,
++	PD_EVT_PMAP_FAIL    = 10,
++	PD_EVT_ZONE_FAIL    = 11,
++	PD_EVT_GIC_ENTER    = 12,
++	PD_EVT_GIC_EOI      = 13,
++	PD_EVT_GIC_SPURIOUS = 14,
++};
++
++typedef struct pd_frame {
++	uint64_t pc, lr, sp;
++	uint64_t stack[PD_STACK_FRAMES];
++} pd_frame_t;
++
++typedef struct pd_kthread_slot {
++	uint64_t thread;
++	int32_t  pid;
++	uint32_t flags;
++	uint64_t pc, lr, sp;
++} pd_kthread_slot_t;
++
++typedef struct pd_evt {
++	uint32_t seq;                   /* 2n+1 while writing, 2n+2 once valid */
++	uint16_t type;
++	uint16_t cpu;
++	uint64_t ts;
++	uint64_t thread;
++	int32_t  pid;
++	uint32_t flags;                 /* bit0: taken in an interrupt, bit1: preemption off */
++	uint64_t arg0, arg1;
++	pd_frame_t active;
++	pd_kthread_slot_t kth[PD_KTHREAD_SLOTS];
++} pd_evt_t;
++
++typedef struct pd_cpu_ring {
++	uint32_t wr_seq;                /* samples started on this CPU */
++	uint32_t pad;
++	pd_evt_t evt[PD_RING_SZ];
++} pd_cpu_ring_t;
++
++extern pd_cpu_ring_t pd_rings[PD_MAX_CPUS];
++
++void pd_trace_start(void);
++void pd_sample(uint16_t type, uint64_t arg0, uint64_t arg1);
++void pd_trace_dump(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* PANDORA */
++#endif /* _PD_TRACE_H_ */
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -33,6 +33,7 @@
+ #include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
+ #include <arm/caches_internal.h>
++#include <arm/pd_trace.h>
+ #include <vm/pmap.h>
+ #include <vm/vm_kern.h>
+ #include <pexpert/pexpert.h>
+@@ -1566,6 +1567,8 @@
+ 	/* Touch (bsd/dev/fuxi_touch.c; rails voted by the loader). */
+ 	fuxi_touch_init();
+ #if defined(PANDORA)
++	/* 9994 PD-TRACE: the live scene sampler, after the persistent log thread is up. */
++	pd_trace_start();
+ 	/* Main screen touch, Synaptics TouchComm (bsd/dev/pandora_touch.c). */
+ 	pandora_touch_init();
+ 	/* Speaker amplifiers, I2C probe only (bsd/dev/pandora_amp.c). */
+@@ -2194,6 +2197,8 @@
+ 	nanoseconds_to_absolutetime((uint64_t)iostats * NSEC_PER_SEC, &io_every);
+ 	for (;;) {
+ 		(void)tsleep(&pl_chan, PZERO, "pandoralog", hz * (int)secs);
++		/* 9994 PD-TRACE: print the newly sampled entries into the console ring before the flush. */
++		pd_trace_dump();
+ 		lck_mtx_lock(&sweet_ufs_lock);
+ 		uint64_t now = mach_absolute_time();
+ 		if (io_every && now - io_last >= io_every) {
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -111,6 +111,9 @@
+ #endif
+ #include <sys/ubc_internal.h>           /* ubc_map() */
+ #include <sys/spawn.h>
++#if defined(PANDORA)
++#include <arm/pd_trace.h>
++#endif
+ #include <sys/spawn_internal.h>
+ #include <sys/process_policy.h>
+ #include <sys/codesign.h>
+@@ -5103,11 +5106,17 @@
+ 
+ 	memoryshot(VM_EXECVE, DBG_FUNC_NONE);
+ 
++#if defined(PANDORA)
++	pd_sample(PD_EVT_EXEC_ENTER, (uint64_t)uap->fname, 0);
++#endif
+ 	muap.fname = uap->fname;
+ 	muap.argp = uap->argp;
+ 	muap.envp = uap->envp;
+ 	muap.mac_p = USER_ADDR_NULL;
+ 	err = __mac_execve(p, &muap, retval);
++#if defined(PANDORA)
++	pd_sample(PD_EVT_EXEC_RET, (uint64_t)uap->fname, (uint64_t)(int64_t)err);
++#endif
+ 
+ 	return err;
+ }
+--- a/iokit/Kernel/IONVRAMCHRPHandler.cpp
++++ b/iokit/Kernel/IONVRAMCHRPHandler.cpp
+@@ -28,6 +28,10 @@
+ 
+ #include <libkern/c++/OSBoundedPtr.h>
+ 
++#if defined(PANDORA)
++#include <arm/pd_trace.h>
++#endif
++
+ #define NVRAM_CHRP_APPLE_HEADER_NAME_V1  "nvram"
+ #define NVRAM_CHRP_APPLE_HEADER_NAME_V2  "2nvram"
+ 
+@@ -811,6 +815,9 @@
+ IONVRAMCHRPHandler::setVariable(const uuid_t varGuid, const char *variableName, OSObject *object)
  {
-+	/* HAKIOS-IOMAP-TRACE (9994): every device mapping with its PA, so the last log line before a
-+	 * hypervisor reset names the register range the kernel was mapping. boot-arg hakios_trace=1 */
-+	{
-+		static int tr = -1;
-+		if (tr < 0) { uint32_t v = 0; tr = PE_parse_boot_argn("hakios_trace", &v, sizeof(v)) && v != 0; }
-+		if (tr) printf("HAKIOS IOMAP pa %lx size %lx flags %x\n", (unsigned long)phys_addr, (unsigned long)size, flags);
+ 	uuid_t destGuid;
++#if defined(PANDORA)
++	pd_sample(PD_EVT_NVRAM_ENTER, (uint64_t)(uintptr_t)variableName, (uint64_t)(object != nullptr));
++#endif
+ 
+ 	if (getSystemPartitionActive()) {
+ 		// System region case, if they're using the GUID directly or it's on the system allow list
+@@ -829,7 +836,11 @@
+ 		}
+ 	}
+ 
+-	return setVariableInternal(destGuid, variableName, object);
++	IOReturn ret = setVariableInternal(destGuid, variableName, object);
++#if defined(PANDORA)
++	pd_sample(PD_EVT_NVRAM_RET, (uint64_t)(uintptr_t)variableName, (uint64_t)(int64_t)ret);
++#endif
++	return ret;
+ }
+ 
+ uint32_t
+--- a/iokit/Kernel/arm/SweetGIC.cpp
++++ b/iokit/Kernel/arm/SweetGIC.cpp
+@@ -22,6 +22,7 @@
+ #include <IOKit/IOLib.h>
+ #include <pexpert/pexpert.h>
+ #include <machine/machine_routines.h>
++#include <arm/pd_trace.h>
+ 
+ #if defined(PANDORA)
+ extern "C" vm_offset_t sweet_gicd_base(void);   /* pexpert/arm/pe_fiq.c */
+@@ -122,13 +123,16 @@
+ IOReturn
+ SweetGIC::handleInterrupt(void * /*refCon*/, IOService * /*nub*/, int source)
+ {
++	pd_sample(PD_EVT_GIC_ENTER, (uint64_t)(uint32_t)source, 0);
+ 	if (source < (int)GIC_FIRST_SPI || source >= (int)GIC_VECTORS) {
++		pd_sample(PD_EVT_GIC_SPURIOUS, (uint64_t)(uint32_t)source, 0);
+ 		return kIOReturnInvalid;
+ 	}
+ 	IOInterruptVector *v = &vectors[source];
+ 	fired++;
+ 	if (!v->interruptRegistered) {
+ 		unregistered++;
++		pd_sample(PD_EVT_GIC_SPURIOUS, (uint64_t)(uint32_t)source, 0);
+ 		disableVectorHard(source, v);   /* nobody to clear the source: keep the line quiet */
+ 		return kIOReturnInvalid;
+ 	}
+--- a/iokit/Kernel/arm/SweetKeyStore.cpp
++++ b/iokit/Kernel/arm/SweetKeyStore.cpp
+@@ -24,6 +24,7 @@
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <libkern/c++/OSString.h>
+ #include <sys/proc.h>
++#include <arm/pd_trace.h>
+ 
+ /* libaks selectors (AppleKeyStore.framework, iOS 16.7). */
+ enum {
+@@ -176,6 +177,9 @@
+     __unused void *reference)
+ {
+ 	IOReturn ret = kIOReturnSuccess;
++#if defined(PANDORA)
++	pd_sample(PD_EVT_AKS_ENTER, (uint64_t)selector, 0);
++#endif
+ 	uint32_t in_scalars = args->scalarInputCount;
+ 	uint32_t in_struct = args->structureInputDescriptor != NULL ?
+ 	    (uint32_t)args->structureInputDescriptor->getLength() : args->structureInputSize;
+@@ -236,6 +240,9 @@
+ 	proc_selfname(name, sizeof(name));
+ 	IOLog("SWEET AKS: %s sel %u arg0 %llu in %u/%u out %u/%u -> 0x%x\n", name, selector,
+ 	    arg0, in_scalars, in_struct, out_scalars, out_struct, ret);
++#if defined(PANDORA)
++	pd_sample(PD_EVT_AKS_RET, (uint64_t)selector, (uint64_t)(int64_t)ret);
++#endif
+ 	return ret;
+ }
+ #endif /* SWEET */
+--- a/osfmk/arm/pandora_prof.c
++++ b/osfmk/arm/pandora_prof.c
+@@ -30,6 +30,9 @@
+ #include <kern/kalloc.h>
+ #include <arm/cpu_data_internal.h>
+ #include <arm/machine_routines.h>
++#if defined(PANDORA)
++#include <arm/pd_trace.h>
++#endif
+ #include <mach/arm/thread_status.h>
+ #include <arm64/proc_reg.h>
+ #include <kdp/kdp_dyld.h>
+@@ -642,3 +645,233 @@
+ 		thread_deallocate(thread);
+ 	}
+ }
++#if defined(PANDORA)
++
++/*
++ * 9994 PD-TRACE: the live scene sampler (osfmk/arm/pd_trace.h). hakios_trace=1 starts a kernel thread
++ * that samples its own CPU every PD_PERIODIC_MS; execve, AKS, NVRAM writes, pmap failures and GIC
++ * interrupts call pd_sample too. One sample is one fixed entry in that CPU's ring (a seqlock: seq is odd
++ * while it is written, even when valid), so the sampling path takes no lock, allocates nothing and never
++ * prints. bsd/dev/sweet_ufs.c's pl_thread calls pd_trace_dump at each flush: the entries still valid are
++ * printed to the console ring ("PANDORA PD ..."), which pl_flush writes to the persistent log. The rings
++ * are static BSS (8 x ~55 KiB).
++ */
++#define PD_PERIODIC_MS   200
++#define PD_DUMP_LINES    16             /* newest entries per CPU per flush; the persistent log keeps only its tail */
++
++pd_cpu_ring_t pd_rings[PD_MAX_CPUS];
++
++static int pd_trace_on;                 /* hakios_trace=1, cached by pd_trace_start() */
++static uint32_t pd_dumped[PD_MAX_CPUS]; /* the samples already printed, per CPU */
++static uint32_t pd_periodic_chan;
++
++/* The kernel frame records from fp, inside the thread's own kernel stack only. */
++static void
++pd_walk_stack(pd_frame_t *f, uint64_t fp, uint64_t lo, uint64_t hi)
++{
++	for (unsigned i = 0; lo != 0 && i < PD_STACK_FRAMES; i++) {
++		const uint64_t *rec;
++
++		if (fp < lo || fp > hi - 16 || (fp & 7) != 0) {
++			break;
++		}
++		rec = (const uint64_t *)fp;
++		f->stack[i] = rec[1];
++		if (rec[0] <= fp || rec[0] > hi - 16 || (rec[0] & 7) != 0) {
++			break;
++		}
++		fp = rec[0];
 +	}
- 	vm_offset_t start_offset = phys_addr - trunc_page(phys_addr);
- 	vm_offset_t alloc_size   = round_page(size + start_offset);
- 	vm_offset_t start;
++}
++
++/*
++ * In pd_sample(): the interrupted state when the sample was taken in an interrupt (GIC), else the
++ * thread's saved user registers (its last kernel entry, as pstacks_dump reads them) plus the live
++ * kernel call chain of this sample. kernel_pc is the sampling point's return address.
++ */
++static void
++pd_capture_frame(pd_frame_t *f, uint32_t *flags, uint64_t kernel_pc)
++{
++	thread_t th = current_thread();
++	cpu_data_t *cd = getCpuDatap();
++	const arm_saved_state_t *st = NULL;
++	uint64_t lo = 0, hi = 0;
++
++	bzero(f, sizeof(*f));
++	if (th != THREAD_NULL) {
++		lo = (uint64_t)th->kernel_stack;
++		hi = lo + kernel_stack_size;
++	}
++	if (cd != NULL && cd->cpu_int_state != NULL) {
++		st = (const arm_saved_state_t *)cd->cpu_int_state;
++		*flags |= 1;
++	}
++	if (st != NULL && is_saved_state64(st)) {
++		const uint64_t fp = get_saved_state_fp(st);
++
++		f->pc = get_saved_state_pc(st);
++		f->lr = get_saved_state_lr(st);
++		f->sp = get_saved_state_sp(st);
++		pd_walk_stack(f, fp, lo, hi);
++		return;
++	}
++	if (th != THREAD_NULL) {
++		const arm_saved_state_t *u = (const arm_saved_state_t *)get_user_regs(th);
++
++		if (u != NULL && is_saved_state64(u)) {
++			f->pc = get_saved_state_pc(u);
++			f->lr = get_saved_state_lr(u);
++			f->sp = get_saved_state_sp(u);
++		}
++		pd_walk_stack(f, (uint64_t)(uintptr_t)__builtin_frame_address(0), lo, hi);
++	}
++	if (f->pc == 0) {
++		f->pc = kernel_pc;
++	}
++}
++
++void
++pd_sample(uint16_t type, uint64_t arg0, uint64_t arg1)
++{
++	uint32_t cpu, n;
++	pd_cpu_ring_t *r;
++	pd_evt_t *e;
++	thread_t th;
++	uint64_t kernel_pc;
++
++	if (!pd_trace_on) {
++		return;
++	}
++	cpu = (uint32_t)cpu_number();
++	if (cpu >= PD_MAX_CPUS) {
++		return;
++	}
++	kernel_pc = (uint64_t)(uintptr_t)__builtin_return_address(0);
++	r = &pd_rings[cpu];
++	n = __atomic_add_fetch(&r->wr_seq, 1, __ATOMIC_RELAXED) - 1;
++	e = &r->evt[n % PD_RING_SZ];
++	__atomic_store_n(&e->seq, (uint32_t)(2 * n + 1), __ATOMIC_RELAXED);
++	__atomic_thread_fence(__ATOMIC_RELEASE);
++
++	th = current_thread();
++	e->type = type;
++	e->cpu = (uint16_t)cpu;
++	e->ts = mach_absolute_time();
++	e->thread = (uint64_t)(uintptr_t)th;
++	e->pid = th != THREAD_NULL ? task_pid(get_threadtask(th)) : -1;
++	e->flags = 0;
++	if (!preemption_enabled()) {
++		e->flags |= 2;
++	}
++	e->arg0 = arg0;
++	e->arg1 = arg1;
++	pd_capture_frame(&e->active, &e->flags, kernel_pc);
++	bzero(e->kth, sizeof(e->kth));
++	if (th != THREAD_NULL && get_threadtask(th) == kernel_task) {
++		e->kth[0].thread = (uint64_t)(uintptr_t)th;
++		e->kth[0].pid = e->pid;
++		e->kth[0].flags = e->flags;
++		e->kth[0].pc = e->active.pc;
++		e->kth[0].lr = e->active.lr;
++		e->kth[0].sp = e->active.sp;
++	}
++	__atomic_thread_fence(__ATOMIC_RELEASE);
++	__atomic_store_n(&e->seq, (uint32_t)(2 * n + 2), __ATOMIC_RELEASE);
++}
++
++static void
++pd_periodic_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	(void)arg;
++	(void)wr;
++	printf("PANDORA PD-TRACE: sampling this CPU every %u ms (hakios_trace=1)\n", PD_PERIODIC_MS);
++	for (;;) {
++		assert_wait_timeout((event_t)(uintptr_t)&pd_periodic_chan, THREAD_UNINT, PD_PERIODIC_MS,
++		    (uint32_t)NSEC_PER_MSEC);
++		(void)thread_block(THREAD_CONTINUE_NULL);
++		pd_sample(PD_EVT_PERIODIC, 0, 0);
++	}
++}
++
++void
++pd_trace_start(void)
++{
++	thread_t thread;
++	uint32_t on = 0;
++
++	if (pd_trace_on) {
++		return;
++	}
++	if (!PE_parse_boot_argn("hakios_trace", &on, sizeof(on)) || on == 0) {
++		return;
++	}
++	pd_trace_on = 1;
++	if (kernel_thread_start_priority(pd_periodic_thread, NULL, BASEPRI_KERNEL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
++
++static void
++pd_dump_evt(uint32_t cpu, const pd_evt_t *e)
++{
++	char line[256];
++	bool frames = false;
++	int at;
++
++	for (unsigned i = 0; i < PD_STACK_FRAMES; i++) {
++		if (e->active.stack[i] != 0) {
++			frames = true;
++		}
++	}
++	printf("PANDORA PD %u/%u t%u ts %llu th %#llx pid %d f %#x a0 %#llx a1 %#llx pc %#llx lr %#llx sp %#llx\n",
++	    cpu, e->seq, (unsigned)e->type, (unsigned long long)e->ts, (unsigned long long)e->thread,
++	    (int)e->pid, (unsigned)e->flags, (unsigned long long)e->arg0, (unsigned long long)e->arg1,
++	    (unsigned long long)e->active.pc, (unsigned long long)e->active.lr, (unsigned long long)e->active.sp);
++	if (!frames) {
++		return;
++	}
++	at = snprintf(line, sizeof(line), "PANDORA PD F %u/%u |", cpu, e->seq);
++	for (unsigned i = 0; i < PD_STACK_FRAMES && at > 0 && at < (int)sizeof(line) - 20; i++) {
++		at += snprintf(line + at, sizeof(line) - at, " %llx", (unsigned long long)e->active.stack[i]);
++	}
++	printf("%s\n", line);
++}
++
++/* Called by bsd/dev/sweet_ufs.c's pl_thread before each flush: the newest entries of every CPU ring. */
++void
++pd_trace_dump(void)
++{
++	uint32_t cpu;
++
++	if (!pd_trace_on) {
++		return;
++	}
++	for (cpu = 0; cpu < PD_MAX_CPUS; cpu++) {
++		pd_cpu_ring_t *r = &pd_rings[cpu];
++		uint32_t wr = __atomic_load_n(&r->wr_seq, __ATOMIC_ACQUIRE);
++		uint32_t from = pd_dumped[cpu], n;
++
++		if (wr - from > PD_DUMP_LINES) {
++			from = wr - PD_DUMP_LINES;
++		}
++		if (wr - from > PD_RING_SZ) {
++			from = wr - PD_RING_SZ;
++		}
++		pd_dumped[cpu] = wr;
++		for (n = from; n != wr; n++) {
++			pd_evt_t tmp;
++			const pd_evt_t *e = &r->evt[n % PD_RING_SZ];
++			uint32_t seq = __atomic_load_n(&e->seq, __ATOMIC_ACQUIRE);
++
++			if (seq != (uint32_t)(2 * n + 2)) {
++				continue;       /* being written, or a later sample already took the slot */
++			}
++			memcpy(&tmp, (const void *)e, sizeof(tmp));
++			if (__atomic_load_n(&e->seq, __ATOMIC_ACQUIRE) != seq) {
++				continue;
++			}
++			pd_dump_evt(cpu, &tmp);
++		}
++	}
++}
++#endif /* PANDORA */
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -83,6 +83,9 @@
+ #include <arm/trap.h>
+ 
+ #include <arm64/proc_reg.h>
++#if defined(PANDORA)
++#include <arm/pd_trace.h>
++#endif
+ #include <pexpert/arm64/boot.h>
+ #include <arm64/ppl/sart.h>
+ #include <arm64/ppl/uat.h>
+@@ -5549,7 +5552,15 @@
+ 	unsigned int flags,
+ 	boolean_t wired)
+ {
+-	return pmap_enter_options_addr(pmap, v, pa, prot, fault_type, flags, wired, 0, NULL);
++	kern_return_t kr;
++
++	kr = pmap_enter_options_addr(pmap, v, pa, prot, fault_type, flags, wired, 0, NULL);
++#if defined(PANDORA)
++	if (kr != KERN_SUCCESS) {
++		pd_sample(PD_EVT_PMAP_FAIL, (uint64_t)v, (uint64_t)pa);
++	}
++#endif
++	return kr;
+ }
+ 
+ /*
