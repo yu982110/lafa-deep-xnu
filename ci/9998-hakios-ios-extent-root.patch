@@ -1,0 +1,26 @@
+--- a/bsd/dev/sweet_ufs.c	2026-12-06 08:57:23.212462800 +0800
++++ b/bsd/dev/sweet_ufs.c	2026-12-06 08:57:23.235564700 +0800
+@@ -1449,8 +1449,9 @@
+ 	uint32_t rw = 0;
+ 	PE_parse_boot_argn("ufsrw", &rw, sizeof(rw));
+ #if defined(FUXI)
+-    /* Writes need the extent-mapped root on userdata (checked after the GPT read). */
+-    if (strcmp(want, "userdata") != 0) rw=0;
++    /* Writes need the extent-mapped root on userdata (checked after the GPT read);
++     * HAKIOS-LAFA: the lafa root lives in the GPT partition "ios" instead. */
++    if (strcmp(want, "userdata") != 0 && strcmp(want, "ios") != 0) rw=0;
+ #endif
+ 	uint32_t cache = 0, wait = 0;
+ 	PE_parse_boot_argn("ufscache", &cache, sizeof(cache));
+@@ -1509,7 +1510,10 @@
+ 		error = ufs_find_partition(want);
+ 	}
+ #if defined(FUXI)
+-	if (!error && strcmp(want, "userdata") == 0) {
++	/* HAKIOS-LAFA: the HFS+ root image lives in the dedicated GPT partition "ios"; the
++	 * extent table, the persistent log and rw roots only need a partition to be relative
++	 * to, so accept that name too (upstream only ever used "userdata"). */
++	if (!error && (strcmp(want, "userdata") == 0 || strcmp(want, "ios") == 0)) {
+ 		fx_part_first = su.first_block;
+ 		fx_part_blocks = su.nblocks;
+ 		error = fx_load_extents();
