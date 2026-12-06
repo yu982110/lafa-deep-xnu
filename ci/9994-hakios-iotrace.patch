@@ -93,7 +93,7 @@
  #include <kern/sched_prim.h>
  #include <machine/machine_routines.h>
  #include <arm/caches_internal.h>
-+#include <arm/pd_trace.h>
++#include "../../osfmk/arm/pd_trace.h"
  #include <vm/pmap.h>
  #include <vm/vm_kern.h>
  #include <pexpert/pexpert.h>
@@ -122,7 +122,7 @@
  #include <sys/ubc_internal.h>           /* ubc_map() */
  #include <sys/spawn.h>
 +#if defined(PANDORA)
-+#include <arm/pd_trace.h>
++#include "../../osfmk/arm/pd_trace.h"
 +#endif
  #include <sys/spawn_internal.h>
  #include <sys/process_policy.h>
@@ -152,7 +152,7 @@
  #include <libkern/c++/OSBoundedPtr.h>
  
 +#if defined(PANDORA)
-+#include <arm/pd_trace.h>
++#include "../../osfmk/arm/pd_trace.h"
 +#endif
 +
  #define NVRAM_CHRP_APPLE_HEADER_NAME_V1  "nvram"
@@ -187,7 +187,7 @@
  #include <IOKit/IOLib.h>
  #include <pexpert/pexpert.h>
  #include <machine/machine_routines.h>
-+#include <arm/pd_trace.h>
++#include "../../../osfmk/arm/pd_trace.h"
  
  #if defined(PANDORA)
  extern "C" vm_offset_t sweet_gicd_base(void);   /* pexpert/arm/pe_fiq.c */
@@ -214,7 +214,7 @@
  #include <IOKit/IOMemoryDescriptor.h>
  #include <libkern/c++/OSString.h>
  #include <sys/proc.h>
-+#include <arm/pd_trace.h>
++#include "../../../osfmk/arm/pd_trace.h"
  
  /* libaks selectors (AppleKeyStore.framework, iOS 16.7). */
  enum {
@@ -245,7 +245,7 @@
  #include <arm/cpu_data_internal.h>
  #include <arm/machine_routines.h>
 +#if defined(PANDORA)
-+#include <arm/pd_trace.h>
++#include "pd_trace.h"
 +#endif
  #include <mach/arm/thread_status.h>
  #include <arm64/proc_reg.h>
@@ -491,7 +491,7 @@
  
  #include <arm64/proc_reg.h>
 +#if defined(PANDORA)
-+#include <arm/pd_trace.h>
++#include "../pd_trace.h"
 +#endif
  #include <pexpert/arm64/boot.h>
  #include <arm64/ppl/sart.h>
