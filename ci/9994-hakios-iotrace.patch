@@ -1,0 +1,16 @@
+--- a/osfmk/arm/io_map.c	2026-12-06 17:32:26.813308300 +0800
++++ b/osfmk/arm/io_map.c	2026-12-06 17:32:26.829177500 +0800
+@@ -92,6 +92,13 @@
+ 	vm_prot_t               prot,
+ 	bool                    unmappable)
+ {
++	/* HAKIOS-IOMAP-TRACE (9994): every device mapping with its PA, so the last log line before a
++	 * hypervisor reset names the register range the kernel was mapping. boot-arg hakios_trace=1 */
++	{
++		static int tr = -1;
++		if (tr < 0) { uint32_t v = 0; tr = PE_parse_boot_argn("hakios_trace", &v, sizeof(v)) && v != 0; }
++		if (tr) printf("HAKIOS IOMAP pa %lx size %lx flags %x\n", (unsigned long)phys_addr, (unsigned long)size, flags);
++	}
+ 	vm_offset_t start_offset = phys_addr - trunc_page(phys_addr);
+ 	vm_offset_t alloc_size   = round_page(size + start_offset);
+ 	vm_offset_t start;
