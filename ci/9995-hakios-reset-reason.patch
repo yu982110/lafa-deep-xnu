@@ -1,0 +1,46 @@
+--- a/bsd/dev/sweet_ufs.c	2026-12-06 15:33:34.731294200 +0800
++++ b/bsd/dev/sweet_ufs.c	2026-12-06 15:33:34.749504700 +0800
+@@ -52,6 +52,7 @@
+ #if defined(PANDORA)
+ static void pandora_log_start(void);
+ static void pf_load_extents(void);
++static void hakios_reset_reason(void);
+ #endif
+ extern void sweet_sample_start(void);
+ extern void sweet_keys_init(void);
+@@ -1562,6 +1563,7 @@
+ 	}
+ #if defined(PANDORA)
+ 	pandora_log_start();
++	hakios_reset_reason();
+ #endif
+ 	/* Touch (bsd/dev/fuxi_touch.c; rails voted by the loader). */
+ 	fuxi_touch_init();
+@@ -2257,6 +2259,27 @@
+ 
+ 
+ /* Root device for rd=ufsroot0 (IOFindBSDRoot). */
++#if defined(PANDORA)
++/*
++ * HAKIOS-RESETREASON: one read of the PMIC SDAM reboot-reason cell (SM8850: PPID 0x071,
++ * byte 0x48, code in bits 7:1) through the v8 SPMI code in bsd/dev/fuxi_keys.c. Read only,
++ * bounded polling; prints the reason the platform last reset with, so an unattended run
++ * leaves it in the persistent log for the next boot to show.
++ */
++extern int pandora_spmi_read(uint16_t ppid, uint8_t reg, uint8_t *buf, unsigned n);
++static void
++hakios_reset_reason(void)
++{
++	uint8_t v = 0;
++	int e = pandora_spmi_read(0x071, 0x48, &v, 1);
++	if (e == 0) {
++		printf("HAKIOS RESET REASON: cell 0x%02x code %u\n", v, (v >> 1) & 0x7f);
++	} else {
++		printf("HAKIOS RESET REASON: read failed %d\n", e);
++	}
++}
++#endif /* PANDORA */
++
+ int sweet_ufs_rootdev(dev_t *dev);
+ 
+ int
