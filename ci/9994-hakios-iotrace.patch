@@ -252,7 +252,7 @@
  #include <mach/arm/thread_status.h>
  #include <arm64/proc_reg.h>
  #include <kdp/kdp_dyld.h>
-@@ -642,3 +645,784 @@
+@@ -642,3 +645,896 @@
  		thread_deallocate(thread);
  	}
  }
@@ -274,9 +274,10 @@
 +
 +pd_cpu_ring_t pd_rings[PD_MAX_CPUS];
 +
-+/* 9994 v3: HAKIOS-HYPM/GHWDT/SMMUFAULT samplers, defined at the end of this file */
++/* 9994 v4: HAKIOS-HYPM/GHWDT/SMMUFAULT/IDLEWATCH samplers, defined at the end of this file */
 +static void hakios_hypm_start(void);
 +static void hakios_smmu_start(void);
++static void hakios_idlewatch_start(void);
 +
 +static int pd_trace_on;                 /* hakios_trace=1, cached by pd_trace_start() */
 +static uint32_t pd_last_dumped[PD_MAX_CPUS]; /* this CPU ring's wr_seq at its last dump (dump de-duplication) */
@@ -448,9 +449,10 @@
 +	thread_t thread;
 +	uint32_t on = 0;
 +
-+	/* 9994 v3: start independent of hakios_trace (own boot args) */
++	/* 9994 v4: start independent of hakios_trace (own boot args) */
 +	hakios_hypm_start();
 +	hakios_smmu_start();
++	hakios_idlewatch_start();
 +	if (pd_trace_on) {
 +		return;
 +	}
@@ -1037,6 +1039,116 @@
 +}
 +
 +#endif /* PANDORA */
++
++#if defined(PANDORA)
++
++/*
++ * 9994 v4 (HAKIOS-IDLEWATCH): PSCI core-retention (CPU_SUSPEND 0x4) counters, sampled every 200 ms.
++ * pandora_cpu_idle.c's pandora_idle_snapshot() exposes the same counters pandora_idle_log() prints.
++ * A line with the per-CPU retention/wfi/failure counts and mode lands in the persistent log right up
++ * to a reset, so the log itself shows whether the retention path was being used.
++ */
++#define HAKIOS_IDLEWATCH_PERIOD_MS  200u
++#define HAKIOS_IDLEWATCH_CPUS       8u
++
++static int hakios_idlewatch_on;
++static uint64_t hakios_idlewatch_prev[HAKIOS_IDLEWATCH_CPUS * 3u];
++static int hakios_idlewatch_prev_valid;
++static uint32_t hakios_idlewatch_chan;
++
++extern void pandora_idle_snapshot(uint64_t *ret, uint64_t *wfi, uint64_t *fail, int64_t *err, int *mode);
++
++static void
++hakios_idlewatch_line(const char *tag)
++{
++	uint64_t ret[HAKIOS_IDLEWATCH_CPUS], wfi[HAKIOS_IDLEWATCH_CPUS], fail[HAKIOS_IDLEWATCH_CPUS];
++	int64_t err = 0;
++	int mode = -1;
++	char line[384];
++	int at;
++
++	pandora_idle_snapshot(ret, wfi, fail, &err, &mode);
++	at = snprintf(line, sizeof(line), "PANDORA IDLEWATCH %s t%llu mode %d err %d ret",
++	    tag, (unsigned long long)mach_absolute_time(), mode, (int)err);
++	for (unsigned c = 0; c < HAKIOS_IDLEWATCH_CPUS && at > 0 && at < (int)sizeof(line) - 24; c++) {
++		at += snprintf(line + at, sizeof(line) - at, " %llu/%llu/%llu", ret[c], wfi[c], fail[c]);
++	}
++	if (at > 0) {
++		printf("%s\n", line);
++	}
++}
++
++static uint32_t
++hakios_idlewatch_sample(void)
++{
++	uint64_t ret[HAKIOS_IDLEWATCH_CPUS], wfi[HAKIOS_IDLEWATCH_CPUS], fail[HAKIOS_IDLEWATCH_CPUS];
++	int64_t err = 0;
++	int mode = -1;
++	uint64_t cur[HAKIOS_IDLEWATCH_CPUS * 3u];
++	int changed = 0;
++
++	pandora_idle_snapshot(ret, wfi, fail, &err, &mode);
++	for (unsigned c = 0; c < HAKIOS_IDLEWATCH_CPUS; c++) {
++		cur[c * 3u + 0u] = ret[c];
++		cur[c * 3u + 1u] = wfi[c];
++		cur[c * 3u + 2u] = fail[c];
++	}
++	if (!hakios_idlewatch_prev_valid) {
++		hakios_idlewatch_prev_valid = 1;
++		for (unsigned i = 0; i < HAKIOS_IDLEWATCH_CPUS * 3u; i++) {
++			hakios_idlewatch_prev[i] = cur[i];
++		}
++		return 1;
++	}
++	for (unsigned i = 0; i < HAKIOS_IDLEWATCH_CPUS * 3u; i++) {
++		if (cur[i] != hakios_idlewatch_prev[i]) {
++			changed = 1;
++			hakios_idlewatch_prev[i] = cur[i];
++		}
++	}
++	return (uint32_t)changed;
++}
++
++static void
++hakios_idlewatch_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	uint32_t beats = 0;
++
++	for (;;) {
++		assert_wait_timeout((event_t)(uintptr_t)&hakios_idlewatch_chan, THREAD_UNINT,
++		    HAKIOS_IDLEWATCH_PERIOD_MS, (uint32_t)NSEC_PER_MSEC);
++		(void)thread_block(THREAD_CONTINUE_NULL);
++		if (hakios_idlewatch_sample()) {
++			hakios_idlewatch_line("CHG");
++			beats = 0;
++		} else if (++beats >= (5000u / HAKIOS_IDLEWATCH_PERIOD_MS)) {
++			hakios_idlewatch_line("HBT");
++			beats = 0;
++		}
++	}
++}
++
++static void
++hakios_idlewatch_start(void)
++{
++	thread_t thread;
++	uint32_t w = 0;
++
++	if (hakios_idlewatch_on) {
++		return;
++	}
++	hakios_idlewatch_on = PE_parse_boot_argn("hakios_idlewatch", &w, sizeof(w)) && w != 0;
++	if (!hakios_idlewatch_on) {
++		return;
++	}
++	hakios_idlewatch_line("HDR");
++	if (kernel_thread_start_priority(hakios_idlewatch_thread, NULL, BASEPRI_KERNEL, &thread) ==
++	    KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
++
++#endif /* PANDORA */
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
 @@ -83,6 +83,9 @@
@@ -1066,3 +1178,29 @@
  }
  
  /*
+--- a/osfmk/arm/pandora_cpu_idle.c
++++ b/osfmk/arm/pandora_cpu_idle.c
+@@ -172,3 +172,23 @@
+ 	    pidle_fail[0] + pidle_fail[1] + pidle_fail[2] + pidle_fail[3] + pidle_fail[4] + pidle_fail[5] + pidle_fail[6] +
+ 	    pidle_fail[7], pidle_error);
+ }
++
++#if defined(PANDORA)
++/*
++ * 9994 v4 (HAKIOS-IDLEWATCH): expose the CPU-idle retention counters to the sampler in
++ * osfmk/arm/pandora_prof.c, so the persistent log says how many PSCI CPU_SUSPEND(0x4) entries
++ * each CPU had made when the VM went away.  Read-only.
++ */
++void pandora_idle_snapshot(uint64_t *ret, uint64_t *wfi, uint64_t *fail, int64_t *err, int *mode);
++void
++pandora_idle_snapshot(uint64_t *ret, uint64_t *wfi, uint64_t *fail, int64_t *err, int *mode)
++{
++	for (unsigned c = 0; c < PIDLE_CPUS; c++) {
++		ret[c] = pidle_ret[c];
++		wfi[c] = pidle_wfi[c];
++		fail[c] = pidle_fail[c];
++	}
++	*err = pidle_error;
++	*mode = pidle_mode;
++}
++#endif /* PANDORA */
