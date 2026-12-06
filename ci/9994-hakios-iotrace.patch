@@ -252,7 +252,7 @@
  #include <mach/arm/thread_status.h>
  #include <arm64/proc_reg.h>
  #include <kdp/kdp_dyld.h>
-@@ -642,3 +645,518 @@
+@@ -642,3 +645,522 @@
  		thread_deallocate(thread);
  	}
  }
@@ -273,6 +273,9 @@
 +#define PD_DUMP_LINES    16             /* newest unprinted entries per CPU per flush; the log keeps only its tail */
 +
 +pd_cpu_ring_t pd_rings[PD_MAX_CPUS];
++
++/* 9994 v3: HAKIOS-HYPM/GHWDT sampler, defined at the end of this file */
++static void hakios_hypm_start(void);
 +
 +static int pd_trace_on;                 /* hakios_trace=1, cached by pd_trace_start() */
 +static uint32_t pd_last_dumped[PD_MAX_CPUS]; /* this CPU ring's wr_seq at its last dump (dump de-duplication) */
@@ -444,6 +447,8 @@
 +	thread_t thread;
 +	uint32_t on = 0;
 +
++	/* 9994 v3: starts independent of hakios_trace (own boot args) */
++	hakios_hypm_start();
 +	if (pd_trace_on) {
 +		return;
 +	}
@@ -702,7 +707,7 @@
 +static void
 +hakios_hypm_thread(__unused void *arg, __unused wait_result_t wr)
 +{
-+	uint64_t last_beat = 0;
++	uint32_t beats = 0;
 +
 +	for (;;) {
 +		uint32_t cur[HYPM_HEAD_WORDS];
@@ -730,11 +735,10 @@
 +			for (uint32_t i = 0; i < hakios_hypm_words; i++) {
 +				hakios_hypm_prev[i] = cur[i];
 +			}
-+			last_beat = ts;
-+		} else if (last_beat == 0 ||
-+		    (ts - last_beat) >= (uint64_t)HYPM_HEARTBEAT_MS * 1000000ULL) {
++			beats = 0;
++		} else if (++beats >= (HYPM_HEARTBEAT_MS / HYPM_PERIOD_MS)) {
 +			hakios_hypm_line("HBT", cur, hakios_hypm_words, ts, 0);
-+			last_beat = ts;
++			beats = 0;
 +		}
 +	}
 +}
