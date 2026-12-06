@@ -164,7 +164,7 @@
 +static uint64_t hakios_live_heartbeat;
 +
 +static struct hakios_kernel_live hakios_live __attribute__((used)) = {
-+	.magic = 0x214556494c4e5558ULL,         /* "XNULIVE!" little-endian */
++	.magic = 0x214556494c554e58ULL,         /* "XNULIVE!" little-endian */
 +	.heartbeat = 0,
 +	.log = (uint64_t)(uintptr_t)&sweet_log_ring,
 +	.log_len = (uint64_t)(uintptr_t)&hakios_live_len32,
@@ -174,7 +174,7 @@
 +	.log_ring = SWEET_LOG_SIZE,
 +	.recording = 0,
 +	.stop = 0,
-+	.magic2 = 0x324556494c4e5558ULL,        /* "XNULIVE2" little-endian */
++	.magic2 = 0x324556494c554e58ULL,        /* "XNULIVE2" little-endian */
 +	.sound = 0,
 +	.stage = 0,
 +};
