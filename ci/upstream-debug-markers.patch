@@ -1,0 +1,79 @@
+--- a/bsd/kern/bsd_init.c	2026-12-06 01:32:04.199075000 +0800
++++ b/bsd/kern/bsd_init.c	2026-12-06 01:32:04.218285700 +0800
+@@ -500,6 +500,7 @@
+ 
+ 	throttle_init();
+ 
++	printf("HAKIOS-DBG: bsd_init enter\n");
+ 	printf(copyright);
+ 
+ #if CONFIG_DEV_KMEM
+--- a/osfmk/kern/startup.c	2026-12-06 01:32:04.239506500 +0800
++++ b/osfmk/kern/startup.c	2026-12-06 01:32:04.263739300 +0800
+@@ -685,8 +685,10 @@
+ 	vm_kernel_addrhash_salt_ext = early_random();
+ 
+ #ifdef  IOKIT
++	printf("HAKIOS-DBG: PE_init_iokit enter\n");
+ 	kernel_bootstrap_log("PE_init_iokit");
+ 	PE_init_iokit();
++	printf("HAKIOS-DBG: PE_init_iokit done\n");
+ #endif
+ 
+ 	assert(ml_get_interrupts_enabled() == FALSE);
+@@ -706,6 +708,7 @@
+ 	/*
+ 	 * This will start displaying progress to the user, start as early as possible
+ 	 */
++	printf("HAKIOS-DBG: initialize_screen done\n");
+ 	initialize_screen(NULL, kPEAcquireScreen);
+ 
+ 	/*
+@@ -752,12 +755,16 @@
+ 	 * Must be done prior to lockdown so that we can free (and possibly relocate)
+ 	 * the static KVA mappings used for the jettisoned bootstrap segments.
+ 	 */
++	printf("HAKIOS-DBG: before OSKextRemoveKextBootstrap\n");
+ 	kernel_bootstrap_log("OSKextRemoveKextBootstrap");
+ 	OSKextRemoveKextBootstrap();
++	printf("HAKIOS-DBG: OSKextRemoveKextBootstrap done\n");
+ 
+ 	/* No changes to kernel text and rodata beyond this point. */
+ 	kernel_bootstrap_log("machine_lockdown");
++	printf("HAKIOS-DBG: machine_lockdown enter\n");
+ 	machine_lockdown();
++	printf("HAKIOS-DBG: machine_lockdown done\n");
+ 
+ #ifdef CONFIG_XNUPOST
+ 	kern_return_t result = kernel_list_tests();
+@@ -770,23 +777,30 @@
+ 
+ #ifdef  IOKIT
+ 	kernel_bootstrap_log("PE_lockdown_iokit");
++	printf("HAKIOS-DBG: PE_lockdown_iokit enter\n");
+ 	PE_lockdown_iokit();
++	printf("HAKIOS-DBG: PE_lockdown_iokit done\n");
+ #endif
+ 	/*
+ 	 * max_cpus must be nailed down by the time PE_lockdown_iokit() finishes,
+ 	 * at the latest
+ 	 */
++	printf("HAKIOS-DBG: vm_set_restrictions enter (max_cpus %u)\n", (unsigned)machine_info.max_cpus);
+ 	vm_set_restrictions(machine_info.max_cpus);
++	printf("HAKIOS-DBG: vm_set_restrictions done\n");
+ 
+ 
++printf("HAKIOS-DBG: kperf block enter\n");
+ #if KPERF
+ 	kperf_init_early();
+ #endif
++printf("HAKIOS-DBG: kperf block done\n");
+ 
+ 	/*
+ 	 *	Start the user bootstrap.
+ 	 */
+ #ifdef  MACH_BSD
++	printf("HAKIOS-DBG: calling bsd_init\n");
+ 	bsd_init();
+ #endif
+ 
