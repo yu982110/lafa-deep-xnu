@@ -1,0 +1,27 @@
+--- a/bsd/dev/sweet_ufs.c	2026-12-06 07:23:48.457723400 +0800
++++ b/bsd/dev/sweet_ufs.c	2026-12-06 07:23:48.474547800 +0800
+@@ -1294,6 +1294,12 @@
+ 	if (!(ufs_rd(REG_HCS) & PU_HCS_UCRDY)) {
+ 		return EBUSY;
+ 	}
++	/* HAKIOS-LAFA: the Android ABL leaves the UFS link ACTIVE (UPMCRS = PWR_LOCAL);
++	 * issuing DME_HIBERNATE_EXIT then fails with UIC response FAILED (1). The link is
++	 * already up, which is all this function promises. */
++	if (((ufs_rd(REG_HCS) >> 8) & 7) == 1) {
++		return 0;
++	}
+ 	ufs_wr(REG_IS, PU_IS_UCCS | PU_IS_UHXS);
+ 	ufs_wr(PU_REG_UICCMD + 4, 0);
+ 	ufs_wr(PU_REG_UICCMD + 8, 0);
+@@ -1308,6 +1314,11 @@
+ 	uint32_t rc = ufs_rd(PU_REG_UICCMD + 8) & 0xff;
+ 	ufs_wr(REG_IS, PU_IS_UCCS);
+ 	if (rc) {
++		uint32_t upmcrs_now = (ufs_rd(REG_HCS) >> 8) & 7;
++
++		if (upmcrs_now == 1) {
++			return 0;
++		}
+ 		return (int)(0x100 | rc);
+ 	}
+ 	for (int i = 0; i < 500000 && !(ufs_rd(REG_IS) & PU_IS_UHXS); i++) {
