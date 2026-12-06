@@ -252,7 +252,7 @@
  #include <mach/arm/thread_status.h>
  #include <arm64/proc_reg.h>
  #include <kdp/kdp_dyld.h>
-@@ -642,3 +645,896 @@
+@@ -642,3 +645,923 @@
  		thread_deallocate(thread);
  	}
  }
@@ -828,7 +828,8 @@
 +#define HAKIOS_SMMU_CB_FSYNR1   0x6Cu
 +#define HAKIOS_SMMU_FSR_FAULT   0xC00001FEu
 +#define HAKIOS_SMMU_SID_DISPLAY 0x800u
-+#define HAKIOS_SMMU_PERIOD_MS   200u
++#define HAKIOS_SMMU_PERIOD_MS   200u     /* full snapshot period */
++#define HAKIOS_SMMU_FAST_MS     20u      /* 9994 v6: sGFSR-only poll period */
 +#define HAKIOS_SMMU_LINES       12u
 +
 +typedef struct hakios_smmu_stream {
@@ -939,18 +940,31 @@
 +static void
 +hakios_smmu_thread(__unused void *arg, __unused wait_result_t wr)
 +{
-+	uint32_t beats = 0;
++	uint32_t beats = 0, fast_prev = 0, hbt = 0;
 +
 +	for (;;) {
++		uint32_t fast;
++
++		/* 9994 v6: poll sGFSR every 20 ms so a fault right before the reset is not missed,
++		 * and take the full snapshot (every CB and the global registers) every 200 ms. */
 +		assert_wait_timeout((event_t)(uintptr_t)&hakios_smmu_chan, THREAD_UNINT,
-+		    HAKIOS_SMMU_PERIOD_MS, (uint32_t)NSEC_PER_MSEC);
++		    HAKIOS_SMMU_FAST_MS, (uint32_t)NSEC_PER_MSEC);
 +		(void)thread_block(THREAD_CONTINUE_NULL);
++		fast = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_SGFSR);
++		if (fast != fast_prev) {
++			fast_prev = fast;
++			hakios_smmu_line("FASTCHG");
++		}
++		if (++beats < (HAKIOS_SMMU_PERIOD_MS / HAKIOS_SMMU_FAST_MS)) {
++			continue;
++		}
++		beats = 0;
 +		if (hakios_smmu_sample()) {
 +			hakios_smmu_line("CHG");
-+			beats = 0;
-+		} else if (++beats >= (5000u / HAKIOS_SMMU_PERIOD_MS)) {
++			hbt = 0;
++		} else if (++hbt >= (5000u / HAKIOS_SMMU_PERIOD_MS)) {
++			hbt = 0;
 +			hakios_smmu_line("HBT");
-+			beats = 0;
 +		}
 +	}
 +}
@@ -1002,7 +1016,20 @@
 +		}
 +		s2cr = hakios_smmu_rd(hakios_smmu_gr0, HAKIOS_SMMU_S2CR(i));
 +		cb = s2cr & 0xffu;
-+		cb_off = cb_base + cb * page;
++		/* 9994 v6: the CBAR register holds the context bank's address; use it when plausible
++		 * (the 0x1f000 measured on lafa is where CB3 really is, while numpage*page+cb*page is not). */
++		{
++			uint32_t cbar = hakios_smmu_rd(hakios_smmu_gr1, HAKIOS_SMMU_CBAR + 4u * cb);
++			uint32_t formula = cb_base + cb * page;
++			cb_off = formula;
++			if ((cbar & 0xfffu) == 0 && hakios_smmu_cbv(cbar) != 0) {
++				cb_off = cbar;
++			}
++			if (hakios_smmu_gr1 != 0) {
++				printf("PANDORA SMMU: cb %u cbar %x formula %x -> off %x%s\n", cb, cbar, formula, cb_off,
++				    cb_off == cbar ? " (cbar)" : " (formula)");
++			}
++		}
 +		if (hakios_smmu_cbv(cb_off) == 0 || hakios_smmu_gr1 == 0) {
 +			printf("PANDORA SMMU: smr %u cb %u off %x out of range\n", i, cb, cb_off);
 +			continue;
