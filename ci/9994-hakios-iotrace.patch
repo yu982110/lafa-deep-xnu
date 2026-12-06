@@ -1231,3 +1231,38 @@
 +	*mode = pidle_mode;
 +}
 +#endif /* PANDORA */
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1288,6 +1288,18 @@
+ 		}
+ 		paniclog_append_noflush("\n");
+ 	}
++#if defined(PANDORA)
++	/*
++	 * 9994 v7 (HAKIOS-PANICLOG): the panic string has just been printed to the console, which
++	 * is the ring bsd/dev/sweet_ufs.c keeps; flush that ring to the persistent log now, while
++	 * the machine is still in the panic path. A hyp-level reset leaves no such text (the log
++	 * just stops), so this tells the two apart.
++	 */
++	{
++		extern bool pandora_log_sync(void);
++		(void)pandora_log_sync();
++	}
++#endif /* PANDORA */
+ #if defined(__x86_64__)
+ 	else if (((debugger_current_op == DBOP_DEBUGGER) && debugger_is_panic)) {
+ 		paniclog_append_noflush("Debugger called: <%s>\n", debugger_message ? debugger_message : "");
+@@ -1460,6 +1472,13 @@
+ 	}
+ 
+ 	paniclog_append_noflush("\nPlease go to https://panic.apple.com to report this panic\n");
++#if defined(PANDORA)
++	/* 9994 v7: one more flush with the whole report (backtrace, zone info, ...) in the ring. */
++	{
++		extern bool pandora_log_sync(void);
++		(void)pandora_log_sync();
++	}
++#endif /* PANDORA */
+ 	panic_spin_forever();
+ }
+ 
