@@ -97,6 +97,7 @@ jobs:
           cp ci/9997-hakios-ufs-diag.patch dxb/patches/9997-hakios-ufs-diag.patch
           cp ci/9998-hakios-ios-extent-root.patch dxb/patches/9998-hakios-ios-extent-root.patch
           cp ci/9996-hakios-hv-wdt.patch dxb/patches/9996-hakios-hv-wdt.patch
+          cp ci/9995-hakios-reset-reason.patch dxb/patches/9995-hakios-reset-reason.patch
           ls dxb/patches | head -3
           cp /tmp/xnu/patches/*.sh dxb/patches/ 2>/dev/null || true
           sed -i '' 's/\[\[ "${MACHINE_CONFIG:-}" == SWEET \]\]/[[ "${MACHINE_CONFIG:-}" =~ ^(SWEET|FUXI|PANDORA)$ ]]/' dxb/patches/*.sh || true
