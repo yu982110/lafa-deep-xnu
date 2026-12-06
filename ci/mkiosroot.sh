@@ -116,5 +116,13 @@ df -h "$work/root"
 sudo umount "$work/root"
 # Linux hfsplus decomposes some non-ASCII names (localized Shortcuts examples)
 # differently from Apple's tables; let fsck_hfs rewrite them, then verify.
-fsck.hfsplus -f -y "$out" | grep -v 'Illegal name' || true
-fsck.hfsplus -f -n "$out"
+# HAKIOS-LAFA: the repair pass can truncate the hard-linked dyld cache files on a
+# Linux-created HFS+ image (they come out 0 bytes). SKIP_HFSCK=1 keeps them intact and
+# only runs the read-only check.
+if [[ ${SKIP_HFSCK:-0} == 1 ]]; then
+    echo "skipping fsck repair (SKIP_HFSCK=1); read-only check:"
+    fsck.hfsplus -f -n "$out" || true
+else
+    fsck.hfsplus -f -y "$out" | grep -v 'Illegal name' || true
+    fsck.hfsplus -f -n "$out"
+fi
