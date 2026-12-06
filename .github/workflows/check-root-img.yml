@@ -1,0 +1,54 @@
+name: check-root-img
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free disk space
+        run: |
+          set -eux
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache || true
+          df -h /
+
+      - name: Install hfs
+        run: |
+          set -eux
+          sudo apt-get update -q
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -q hfsprogs hfsplus zstd curl
+          sudo modprobe hfsplus
+          grep hfsplus /proc/filesystems
+
+      - name: Download release image
+        run: |
+          set -eux
+          mkdir -p /tmp/img && cd /tmp/img
+          for p in part00 part01 part02; do
+            curl -L --retry 3 -o root.img.zst.$p "https://github.com/yu982110/lafa-deep-xnu/releases/download/iosroot-v2/root.img.zst.$p"
+          done
+          cat root.img.zst.part* > root.img.zst
+          zstd -d -T0 -f root.img.zst -o root.img
+          ls -lh
+
+      - name: Inspect the dyld cache inside the image
+        run: |
+          set -eux
+          sudo mkdir -p /mnt/img
+          sudo mount -t hfsplus -o loop,force /tmp/img/root.img /mnt/img
+          D=/mnt/img/System/Library/Caches/com.apple.dyld
+          C=/mnt/img/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld
+          echo "== root dsc dir =="; sudo ls -l "$D" | head -8
+          echo "== cryptex dsc dir =="; sudo ls -l "$C" | head -8
+          echo "== first bytes of main cache =="
+          sudo xxd -l 64 "$C/dyld_shared_cache_arm64" || true
+          sudo xxd -l 64 "$D/dyld_shared_cache_arm64" || true
+          echo "== main cache md5 head =="
+          sudo dd if="$C/dyld_shared_cache_arm64" bs=1M count=4 2>/dev/null | md5sum || true
+          sudo dd if="$D/dyld_shared_cache_arm64" bs=1M count=4 2>/dev/null | md5sum || true
+          echo "== libSystem in cache? (strings on 4MB head) =="
+          sudo dd if="$D/dyld_shared_cache_arm64" bs=1M count=8 2>/dev/null | strings | grep -c libSystem || true
+          echo "== /usr/lib/libSystem.B.dylib present? =="
+          sudo ls -l /mnt/img/usr/lib/libSystem.B* || true
+          sudo umount /mnt/img
