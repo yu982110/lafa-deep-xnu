@@ -1,0 +1,159 @@
+name: build-ios-root
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          set -eux
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache /usr/local/.ghcup /opt/az \
+            /usr/lib/google-cloud-sdk /usr/local/share/powershell /usr/share/swift /usr/local/graalvm \
+            /usr/lib/jvm /opt/microsoft /usr/lib/mono /usr/local/share/chromium /usr/local/share/chrome \
+            /usr/lib/firefox /usr/lib/chromium-browser /usr/local/share/edge /usr/share/az_* \
+            /usr/lib/gradle /opt/ghc /usr/local/go /usr/local/rustup /usr/local/cargo || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install deps
+        run: |
+          set -eux
+          W="$GITHUB_WORKSPACE/iosroot"
+          mkdir -p "$W"
+          sudo apt-get update -q
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -q unzip cmake g++ libfuse3-dev fuse3 zlib1g-dev libbz2-dev libattr1-dev hfsprogs hfsplus python3 zstd curl
+          sudo modprobe hfsplus
+          grep hfsplus /proc/filesystems
+          git clone -q --recursive https://github.com/sgan81/apfs-fuse "$HOME/apfs-fuse"
+          cd "$HOME/apfs-fuse" && mkdir -p build && cd build && cmake -DUSE_FUSE3=ON .. >/dev/null && make -s -j"$(nproc)" && sudo install -m 755 apfs-fuse apfsutil /usr/local/bin/
+          df -h /
+
+      - name: Download IPSW
+        run: |
+          set -eux
+          W="$GITHUB_WORKSPACE/iosroot"
+          mkdir -p "$W/ipsw"
+          URL="https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw"
+          curl -L --retry 3 -o "$W/ipsw.zip" "$URL"
+          ls -lh "$W/ipsw.zip"
+          df -h /
+
+      - name: Extract dmgs and trust cache
+        run: |
+          set -eux
+          W="$GITHUB_WORKSPACE/iosroot"
+          cd "$W/ipsw"
+          unzip -o -q ../ipsw.zip BuildManifest.plist
+          python3 - "$W" <<'PY'
+          import zipfile, plistlib, os, sys
+          W = sys.argv[1]
+          z = zipfile.ZipFile(os.path.join(W, 'ipsw.zip'))
+          names = z.namelist()
+          m = plistlib.loads(z.read('BuildManifest.plist'))
+          man = m['BuildIdentities'][0]['Manifest']
+          def path(key):
+              try:
+                  return man[key]['Info']['Path']
+              except Exception:
+                  return None
+          want = {'OS': path('OS'), 'Cryptex1,SystemOS': path('Cryptex1,SystemOS'), 'Cryptex1,AppOS': path('Cryptex1,AppOS')}
+          print('selection:', want)
+          for k, n in want.items():
+              assert n and n in names, (k, n)
+              z.extract(n, os.path.join(W, 'ipsw'))
+              open(os.path.join(W, 'ipsw', k.replace(',', '_') + '.path'), 'w').write(n)
+          stc = path('StaticTrustCache')
+          if not stc or stc not in names:
+              cand = [n for n in names if n.endswith('.trustcache')]
+              stc = [n for n in cand if os.path.basename(want['OS']) + '.trustcache' in n][0]
+          print('static trust cache:', stc)
+          z.extract(stc, os.path.join(W, 'ipsw'))
+          open(os.path.join(W, 'tc_path.txt'), 'w').write(stc)
+          PY
+          ls -lh "$W/ipsw" | tail -10
+          df -h /
+
+      - name: Build HFS+ root (mkiosroot)
+        run: |
+          set -eux
+          W="$GITHUB_WORKSPACE/iosroot"
+          OS="$W/ipsw/$(cat "$W/ipsw/OS.path")"
+          SYSOS="$W/ipsw/$(cat "$W/ipsw/Cryptex1_SystemOS.path")"
+          APPOS="$W/ipsw/$(cat "$W/ipsw/Cryptex1_AppOS.path")"
+          OUT="$W/root.img"
+          bash ci/mkiosroot.sh "$OS" "$SYSOS" "$APPOS" "$OUT" 16G
+          ls -lh "$OUT"
+          sha256sum "$OUT" | tee "$W/root.img.sha256"
+          rm -f "$OS" "$SYSOS" "$APPOS" "$W/ipsw.zip"
+          df -h /
+
+      - name: Pack trust cache bundle
+        continue-on-error: true
+        run: |
+          set -eux
+          W="$GITHUB_WORKSPACE/iosroot"
+          TC="$W/ipsw/$(cat "$W/tc_path.txt")"
+          python3 - "$TC" "$W/trustcache.bin" <<'PY'
+          import sys
+          sys.path.insert(0, 'ci')
+          import addtrustcache as at
+          tc, n = at.raw_trust_cache(sys.argv[1])
+          blob = at.bundle([tc])
+          open(sys.argv[2], 'wb').write(blob)
+          print('entries', n, 'bundle bytes', len(blob))
+          PY
+          ls -l "$W/trustcache.bin"
+
+      - name: Compress + split for release (<2GB per asset)
+        run: |
+          set -eux
+          W="$GITHUB_WORKSPACE/iosroot"
+          zstd -T0 -3 -o "$W/root.img.zst" "$W/root.img"
+          ls -lh "$W/root.img.zst"
+          cd "$W"
+          split -b 1900M -d -a 2 root.img.zst root.img.zst.part
+          ls -lh root.img.zst.part*
+          sha256sum root.img root.img.zst trustcache.bin > SHA256SUMS.txt || true
+          cat SHA256SUMS.txt
+          df -h /
+
+      - name: Publish public release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          W="$GITHUB_WORKSPACE/iosroot"
+          cd "$W"
+          cat > RELEASE.md <<'EOF'
+          iOS 16.7.16 (iPhone X userland) HFS+ root for lafa / SM8850, built with the upstream
+          ios-fuxi mkiosroot.sh flow from the 20H392 IPSW (OS + Cryptex1,SystemOS + Cryptex1,AppOS),
+          16 GiB case-sensitive journaled HFS+.
+
+          root.img.zst.part00..02: zstd-compressed raw image, join and decompress:
+            cat root.img.zst.part* > root.img.zst
+            zstd -d root.img.zst -o root.img
+          trustcache.bin: iBoot trust-cache bundle for the loader (/chosen memory-map TrustCache).
+          EOF
+          gh release delete iosroot-v1 --yes --cleanup-tag || true
+          gh release create iosroot-v1 \
+            --title "iOS 16.7.16 HFS+ root (lafa/SM8850)" \
+            --notes-file RELEASE.md \
+            root.img.zst.part00 root.img.zst.part01 root.img.zst.part02 \
+            trustcache.bin SHA256SUMS.txt
+          gh release view iosroot-v1 --json assets --jq '.assets[].name'
+
+      - name: Debug info (always)
+        if: always()
+        run: |
+          df -h / || true
+          ls -lh "$GITHUB_WORKSPACE/iosroot" 2>/dev/null | tail -20 || true
