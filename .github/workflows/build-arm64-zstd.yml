@@ -31,8 +31,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
-          gh release delete zstd-arm64 --yes --cleanup-tag || true
-          gh release create zstd-arm64 /tmp/zstd-arm64-static \
+          gh release delete zstd-arm64 --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create zstd-arm64 --repo "${{ github.repository }}" /tmp/zstd-arm64-static \
             --title "static aarch64 zstd (Android/linux)" \
             --notes "Static aarch64 zstd built from v1.5.7; runs on Android arm64 (no dynamic deps)."
-          gh release view zstd-arm64 --json assets --jq '.assets[].name'
+          gh release view zstd-arm64 --repo "${{ github.repository }}" --json assets --jq '.assets[].name'
