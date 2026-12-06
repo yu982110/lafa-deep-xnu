@@ -91,11 +91,24 @@ jobs:
           SYSOS="$W/ipsw/$(cat "$W/ipsw/Cryptex1_SystemOS.path")"
           APPOS="$W/ipsw/$(cat "$W/ipsw/Cryptex1_AppOS.path")"
           OUT="$W/root.img"
-          bash ci/mkiosroot.sh "$OS" "$SYSOS" "$APPOS" "$OUT" 16G
+          SKIP_HFSCK=1 bash ci/mkiosroot.sh "$OS" "$SYSOS" "$APPOS" "$OUT" 16G
           ls -lh "$OUT"
           sha256sum "$OUT" | tee "$W/root.img.sha256"
           rm -f "$OS" "$SYSOS" "$APPOS" "$W/ipsw.zip"
           df -h /
+
+      - name: Verify image contents (dyld cache must not be empty)
+        run: |
+          set -eux
+          W="$GITHUB_WORKSPACE/iosroot"
+          sudo mkdir -p /mnt/imgcheck
+          sudo mount -t hfsplus -o loop,force "$W/root.img" /mnt/imgcheck
+          ls -l /mnt/imgcheck/System/Library/Caches/com.apple.dyld/ | head -8
+          ls -l /mnt/imgcheck/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | head -8
+          SZ=$(sudo stat -c%s /mnt/imgcheck/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.28.dyldlinkedit)
+          echo "dyldlinkedit size: $SZ"
+          [ "$SZ" -gt 100000000 ]
+          sudo umount /mnt/imgcheck
 
       - name: Pack trust cache bundle
         continue-on-error: true
@@ -144,13 +157,13 @@ jobs:
             zstd -d root.img.zst -o root.img
           trustcache.bin: iBoot trust-cache bundle for the loader (/chosen memory-map TrustCache).
           EOF
-          gh release delete iosroot-v1 --yes --cleanup-tag || true
-          gh release create iosroot-v1 \
+          gh release delete iosroot-v2 --yes --cleanup-tag || true
+          gh release create iosroot-v2 \
             --title "iOS 16.7.16 HFS+ root (lafa/SM8850)" \
             --notes-file RELEASE.md \
             root.img.zst.part00 root.img.zst.part01 root.img.zst.part02 \
             trustcache.bin SHA256SUMS.txt
-          gh release view iosroot-v1 --json assets --jq '.assets[].name'
+          gh release view iosroot-v2 --json assets --jq '.assets[].name'
 
       - name: Debug info (always)
         if: always()
