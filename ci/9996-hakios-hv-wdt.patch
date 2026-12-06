@@ -1,0 +1,80 @@
+--- a/bsd/dev/sweet_ufs.c	2026-12-06 13:45:01.427821800 +0800
++++ b/bsd/dev/sweet_ufs.c	2026-12-06 13:45:01.448193200 +0800
+@@ -52,6 +52,7 @@
+ #if defined(PANDORA)
+ static void pandora_log_start(void);
+ static void pf_load_extents(void);
++static void hv_wdt_start(void);
+ #endif
+ extern void sweet_sample_start(void);
+ extern void sweet_keys_init(void);
+@@ -1562,6 +1563,7 @@
+ 	}
+ #if defined(PANDORA)
+ 	pandora_log_start();
++	hv_wdt_start();
+ #endif
+ 	/* Touch (bsd/dev/fuxi_touch.c; rails voted by the loader). */
+ 	fuxi_touch_init();
+@@ -2257,6 +2259,61 @@
+ 
+ 
+ /* Root device for rd=ufsroot0 (IOFindBSDRoot). */
++#if defined(PANDORA)
++/*
++ * HAKIOS-HVWDT: feed the Qualcomm hypervisor's virtual watchdog from the kernel.
++ * Upstream keeps a loader-return timer for this (loader_return.c, boot-arg hv_wdt_pet);
++ * our loader does not carry that return path, and the hypervisor's watchdog bites
++ * WDT_BITE_MS (30 s) after the hand-off arms it, which is exactly the lafa reset we
++ * see 30-50 s in. With hv_wdt_pet=1 this thread re-arms and pets it every 10 s.
++ * The SMC numbers are the ones the loader uses (gunyah_wdt.c: 0x86000005..8).
++ */
++#define HV_WDT_CONTROL   0x86000005ULL
++#define HV_WDT_SET_TIME  0x86000008ULL
++#define HV_WDT_PET       0x86000007ULL
++#define HV_WDT_MS        30000u
++
++static uint64_t
++hv_wdt_smc(uint64_t id, uint64_t a1, uint64_t a2)
++{
++	register uint64_t x0 __asm__("x0") = id;
++	register uint64_t x1 __asm__("x1") = a1;
++	register uint64_t x2 __asm__("x2") = a2;
++	register uint64_t x3 __asm__("x3") = 0;
++
++	__asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
++	    : : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
++	    "x14", "x15", "x16", "x17", "memory");
++	return x0;
++}
++
++static void
++hv_wdt_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	static int chan;
++	printf("PANDORA HVWDT: feeding the hypervisor watchdog every 10 s\n");
++	for (;;) {
++		(void)tsleep(&chan, PZERO, "hvwdt", hz * 10);
++		(void)hv_wdt_smc(HV_WDT_SET_TIME, HV_WDT_MS, HV_WDT_MS);
++		(void)hv_wdt_smc(HV_WDT_PET, 0, 0);
++	}
++}
++
++static void
++hv_wdt_start(void)
++{
++	uint32_t on = 0;
++	thread_t thread;
++
++	if (!PE_parse_boot_argn("hv_wdt_pet", &on, sizeof(on)) || on == 0) {
++		return;
++	}
++	if (kernel_thread_start(hv_wdt_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
++#endif /* PANDORA */
++
+ int sweet_ufs_rootdev(dev_t *dev);
+ 
+ int
