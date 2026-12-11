@@ -296,7 +296,7 @@
 @@ -0,0 +1,88 @@
 +/*
 + * PD-TRACE (patch 9994): a per-CPU live record of the kernel's scene for the minutes before a silent
-+ * hypervisor reset. Every sampling point (the 200 ms tick, execve, AKS, NVRAM writes, pmap failures, GIC
++ * hypervisor reset. Every sampling point (the 1 ms tick, execve, AKS, NVRAM writes, pmap failures, GIC
 + * interrupts) writes one fixed-size entry to that CPU's ring: the time, the thread and pid, the
 + * registers (pc/lr/sp and up to PD_STACK_FRAMES kernel frame return addresses) and two best-effort
 + * kernel-thread slots. The tick samples every online CPU in that CPU's own interrupt context (cpu_xcall),
@@ -323,7 +323,7 @@
 +#define PD_KTHREAD_SLOTS  2
 +
 +enum pd_evt_type {
-+	PD_EVT_PERIODIC     = 1,        /* all CPUs, every 200 ms (each CPU's active thread) */
++	PD_EVT_PERIODIC     = 1,        /* all CPUs, every 1 ms (each CPU's active thread) */
 +	PD_EVT_EXEC_ENTER   = 2,
 +	PD_EVT_EXEC_RET     = 3,
 +	PD_EVT_SPAWN_ENTER  = 4,
@@ -534,7 +534,7 @@
 + * flush: only the entries not yet printed are printed to the console ring ("PANDORA PD ..."), which
 + * pl_flush writes to the persistent log. The rings are static BSS (8 x ~55 KiB).
 + */
-+#define PD_PERIODIC_MS   200
++#define PD_PERIODIC_MS   1
 +#define PD_DUMP_LINES    16             /* newest unprinted entries per CPU per flush; the log keeps only its tail */
 +
 +pd_cpu_ring_t pd_rings[PD_MAX_CPUS];
@@ -806,7 +806,7 @@
 +#if defined(PANDORA)
 +
 +/*
-+ * 9994 v3 (HAKIOS-HYPM / HAKIOS-GHWDT): the hypervisor's own state, read from the kernel, every 200 ms.
++ * 9994 v3 (HAKIOS-HYPM / HAKIOS-GHWDT): the hypervisor's own state, read from the kernel, every 1 ms.
 + *
 + * The Android device tree's /soc/tz-log@14680720 node (reg 0x14680720 + 0x3000) says where the
 + * boot chain leaves the hypervisor's log/debug buffer: the u32 at IMEM 0x14680720+0x410 is the
@@ -1211,7 +1211,7 @@
 +		uint32_t fast;
 +
 +		/* 9994 v6: poll sGFSR every 20 ms so a fault right before the reset is not missed,
-+		 * and take the full snapshot (every CB and the global registers) every 200 ms. */
++		 * and take the full snapshot (every CB and the global registers) every 1 ms. */
 +		assert_wait_timeout((event_t)(uintptr_t)&hakios_smmu_chan, THREAD_UNINT,
 +		    HAKIOS_SMMU_FAST_MS, (uint32_t)NSEC_PER_MSEC);
 +		(void)thread_block(THREAD_CONTINUE_NULL);
@@ -1330,7 +1330,7 @@
 +#if defined(PANDORA)
 +
 +/*
-+ * 9994 v4 (HAKIOS-IDLEWATCH): PSCI core-retention (CPU_SUSPEND 0x4) counters, sampled every 200 ms.
++ * 9994 v4 (HAKIOS-IDLEWATCH): PSCI core-retention (CPU_SUSPEND 0x4) counters, sampled every 1 ms.
 + * pandora_cpu_idle.c's pandora_idle_snapshot() exposes the same counters pandora_idle_log() prints.
 + * A line with the per-CPU retention/wfi/failure counts and mode lands in the persistent log right up
 + * to a reset, so the log itself shows whether the retention path was being used.
