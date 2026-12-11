@@ -146,11 +146,11 @@
  	thread_t thread;
  	PE_halt_restart = pandora_halt_restart;
 +	hakios_hv_wdt_start();          /* HAKIOS-HVWDT: feed the hypervisor watchdog */
-+hakios_pmicwd_start();             /* HAKIOS-PMICWD: dump/touch the PMIC PON watchdog registers */
++hakios_pmicwd_start();             /* HAKIOS-PMICWD: gated PMIC watchdog probe */
  	if (pl_next == 0 || !su.writable) {
  		printf("PANDORA LOG: no log file (%u extents, writable %d); restart hook only\n",
  		    pl_next, su.writable);
-@@ -2450,3 +2465,418 @@
+@@ -2450,3 +2465,434 @@
  }
  #endif /* PANDORA */
  #endif /* ARM64_BOARD_CONFIG_SWEET */
@@ -318,34 +318,35 @@
 +#endif /* PANDORA */
 +#if defined(PANDORA)
 +/*
-+ * HAKIOS-PMICWD: read (and with boot args, drive) the PMIC PON watchdog registers through the SPMI
-+ * PMIC arbiter (v7, EE 0), same path as fuxi_keys.c. Decoded from this phone's own
-+ * oplus_bsp_dfr_pmic_watchdog.ko (SM8850 build):
-+ *   PON_PMICWD base 0x1500 (device tree pmk8850@0/pon_pmicwd@1500, compatible
-+ *   oplus,pmicwd_qpnp-power-on); probe writes 0x154A=6 (S1 timer), 0x154B=124 (S2 timer),
-+ *   0x1550=7 (S2 control/reset type), 0x1546=0x80 and 0x1547=0x80 (enable bits).
-+ *   qpnp_pon_wd_pet() sets bit 0 of 0x1550 (the kick).
-+ * Android's pmicwd kthread kicks it; XNU has nothing, so if the watchdog is armed at our boot it
-+ * resets through PS_HOLD -- exactly what the 900E dumps show.
++ * HAKIOS-PMICWD: read (and with boot args drive) the PMIC PON watchdog registers through the SPMI
++ * PMIC arbiter (v7, EE 0), the path fuxi_keys.c uses. Decoded from this phone's own
++ * oplus_bsp_dfr_pmic_watchdog.ko (SM8850 build): PON_PMICWD at 0x1500; probe writes 0x154A=6
++ * (S1 timer), 0x154B=124 (S2 timer), 0x1550=7 (S2 control/reset type), 0x1546=0x80 and
++ * 0x1547=0x80 (enables); qpnp_pon_wd_pet() sets bit 0 of 0x1550. Android's pmicwd kthread kicks
++ * it; XNU has nothing.
 + *
-+ * Boot-arg hakios_pmicwd selects an experiment (default: just dump):
-+ *   off  - clear bit 7 of 0x1546 and 0x1547 (the two enable bits)
-+ *   pet  - kick bit 0 of 0x1550 once a second
++ * The probe only runs when boot-arg hakios_pmicwd is present:
++ *   dump - read and print the registers (default for any other value)
++ *   pet  - also set bit 0 of 0x1550 once a second (the kick)
++ *   off  - clear bit 7 of 0x1546 and 0x1547 (the two enables)
 + *   long - set both timers to 0x7f
-+ * A compact key line (0x1546/47/4A/4B/50) is printed with every dump.
++ * Every read is guarded: an APID that was not found is never used (the v15 probe crashed the
++ * machine before its first line, so keep this path strictly checked).
 + */
 +#define HW_SPMI_CORE_PA   0x0c400000u
 +#define HW_SPMI_CNFG_PA   0x0c42d000u
 +#define HW_SPMI_OBS_PA    0x0c440000u
 +#define HW_SPMI_CHNLS_PA  0x0c500000u
 +#define HW_SPMI_MAP_OFF   0x2000u
++#define HW_NO_APID        0xffffu
 +
 +static vm_offset_t hw_core, hw_cnfg, hw_obs;
 +static uint32_t hw_count;
 +static bool hw_ready;
-+static uint16_t hw_apid_pwd = 0xffff;
-+static uint16_t hw_apid_pbs = 0xffff;
++static uint16_t hw_apid_pwd = HW_NO_APID;
++static uint16_t hw_apid_pbs = HW_NO_APID;
 +static char hw_mode[24];
++static uint32_t hw_rfail;
 +
 +static uint32_t
 +hw_rd(vm_offset_t base, uint32_t off)
@@ -359,7 +360,7 @@
 +static uint16_t
 +hw_find(uint16_t ppid)
 +{
-+	uint16_t found = 0xffff;
++	uint16_t found = HW_NO_APID;
 +	unsigned found_owner = 7;
 +
 +	for (uint32_t i = 0; i < hw_count; ++i) {
@@ -368,7 +369,7 @@
 +			continue;
 +		}
 +		unsigned owner = hw_rd(hw_cnfg, 4u * i) & 7u;
-+		if (found == 0xffff || (owner == 0 && found_owner != 0)) {
++		if (found == HW_NO_APID || (owner == 0 && found_owner != 0)) {
 +			found = (uint16_t)i;
 +			found_owner = owner;
 +		}
@@ -379,10 +380,14 @@
 +static bool
 +hw_read(uint16_t apid, uint8_t reg, uint8_t *out)
 +{
-+	uint32_t off = 0x20u * apid;
-+	uint32_t cmd = (1u << 27) | ((uint32_t)reg << 4);
++	uint32_t off, cmd;
 +	unsigned i;
 +
++	if (apid == HW_NO_APID) {
++		return false;
++	}
++	off = 0x20u * apid;
++	cmd = (1u << 27) | ((uint32_t)reg << 4);
 +	__asm__ volatile("dmb oshst" ::: "memory");
 +	*(volatile uint32_t *)(hw_obs + off) = cmd;
 +	__asm__ volatile("dsb osh" ::: "memory");
@@ -390,6 +395,7 @@
 +		uint32_t st = hw_rd(hw_obs, off + 0x08u);
 +		if (st & 1u) {
 +			if (st & 0x0eu) {
++				hw_rfail++;
 +				return false;
 +			}
 +			*out = (uint8_t)hw_rd(hw_obs, off + 0x18u);
@@ -397,6 +403,7 @@
 +		}
 +		delay(1);
 +	}
++	hw_rfail++;
 +	return false;
 +}
 +
@@ -409,7 +416,7 @@
 +	unsigned i;
 +	uint32_t st;
 +
-+	if (apid == 0xffff) {
++	if (apid == HW_NO_APID) {
 +		return false;
 +	}
 +	if (hw_chan[apid] == 0) {
@@ -454,8 +461,8 @@
 +	(void)hw_read(hw_apid_pwd, 0x4a, &c);
 +	(void)hw_read(hw_apid_pwd, 0x4b, &d);
 +	(void)hw_read(hw_apid_pwd, 0x50, &e);
-+	printf("HAKIOS PMICWD: key 46=%02x 47=%02x 4a=%02x 4b=%02x 50=%02x\n",
-+	    a, b, c, d, e);
++	printf("HAKIOS PMICWD: key 46=%02x 47=%02x 4a=%02x 4b=%02x 50=%02x rfail=%u\n",
++	    a, b, c, d, e, (uint64_t)hw_rfail);
 +}
 +
 +static void
@@ -464,7 +471,7 @@
 +	uint8_t v[16];
 +	int base, k;
 +
-+	if (apid == 0xffff) {
++	if (apid == HW_NO_APID) {
 +		printf("HAKIOS PMICWD: %s apid none\n", tag);
 +		return;
 +	}
@@ -522,9 +529,6 @@
 +	}
 +	hw_apid_pwd = hw_find(0x015u);
 +	hw_apid_pbs = hw_find(0x008u);
-+	if (!PE_parse_boot_arg_str("hakios_pmicwd", hw_mode, sizeof(hw_mode))) {
-+		hw_mode[0] = 0;
-+	}
 +	printf("HAKIOS PMICWD: arb %x apids %u pwd %u pbs %u mode '%s'\n", version,
 +	    (uint64_t)hw_count, (uint64_t)hw_apid_pwd, (uint64_t)hw_apid_pbs, hw_mode);
 +	hw_ready = true;
@@ -535,21 +539,26 @@
 +{
 +	static int chan;
 +
-+	(void)tsleep(&chan, PZERO, "pmicwd", hz * 1);
++	(void)tsleep(&chan, PZERO, "pmicwd", hz / 2);
 +	hw_init();
 +	if (!hw_ready) {
 +		return;
 +	}
 +	hw_mode_start();
++	if (hw_mode_pet()) {
++		(void)hw_mask_write(hw_apid_pwd, 0x50, 0x01, 0x01);
++	}
 +	for (int t = 1; t <= 45; t++) {
 +		(void)tsleep(&chan, PZERO, "pmicwd", hz * 1);
-+		if (hw_mode_pet() && t >= 2) {
++		if (hw_mode_pet()) {
 +			(void)hw_mask_write(hw_apid_pwd, 0x50, 0x01, 0x01);
 +		}
-+		if (t == 1 || t == 5 || t == 10 || t == 15 || t == 20 || t == 25 || t == 30 ||
-+		    t == 35 || t == 40 || t == 45) {
-+			printf("HAKIOS PMICWD: ---- at %d s ----\n", (uint64_t)t);
++		if (t == 1 || t == 2 || t == 5 || t == 10 || t == 15 || t == 20 || t == 25 ||
++		    t == 30 || t == 35 || t == 40 || t == 45) {
 +			hw_key_line();
++		}
++		if (t == 2 || t == 10 || t == 20 || t == 30 || t == 40) {
++			printf("HAKIOS PMICWD: ---- at %d s ----\n", (uint64_t)t);
 +			hw_dump("pwd", hw_apid_pwd, 0x60);
 +			hw_dump("pbs", hw_apid_pbs, 0x60);
 +		}
@@ -562,6 +571,13 @@
 +{
 +	thread_t thread;
 +
++	if (!PE_parse_boot_arg_str("hakios_pmicwd", hw_mode, sizeof(hw_mode))) {
++		printf("HAKIOS PMICWD: not requested (no boot arg), probe off\n");
++		return;
++	}
++	if (hw_mode[0] == 0) {
++		strlcpy(hw_mode, "dump", sizeof(hw_mode));
++	}
 +	if (kernel_thread_start(hw_thread, NULL, &thread) == KERN_SUCCESS) {
 +		thread_deallocate(thread);
 +	} else {
