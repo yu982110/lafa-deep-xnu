@@ -148,7 +148,7 @@
  	if (pl_next == 0 || !su.writable) {
  		printf("PANDORA LOG: no log file (%u extents, writable %d); restart hook only\n",
  		    pl_next, su.writable);
-@@ -2450,3 +2465,164 @@
+@@ -2450,3 +2465,165 @@
  }
  #endif /* PANDORA */
  #endif /* ARM64_BOARD_CONFIG_SWEET */
@@ -232,7 +232,8 @@
 +		__asm__ volatile("dc cvac, %0" :: "r"(&sweet_log_ring[i & (SWEET_LOG_SIZE - 1)]) : "memory");
 +	}
 +	__asm__ volatile("dsb sy" ::: "memory");
-+}#if defined(PANDORA)
++}
++#if defined(PANDORA)
 +/*
 + * HAKIOS-HVWDT: feed the Qualcomm hypervisor's virtual watchdog from the kernel.
 + *
