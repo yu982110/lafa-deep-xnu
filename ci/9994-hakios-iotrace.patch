@@ -148,7 +148,7 @@
  	if (pl_next == 0 || !su.writable) {
  		printf("PANDORA LOG: no log file (%u extents, writable %d); restart hook only\n",
  		    pl_next, su.writable);
-@@ -2450,3 +2465,156 @@
+@@ -2450,3 +2465,164 @@
  }
  #endif /* PANDORA */
  #endif /* ARM64_BOARD_CONFIG_SWEET */
@@ -234,26 +234,33 @@
 +	__asm__ volatile("dsb sy" ::: "memory");
 +}#if defined(PANDORA)
 +/*
-+ * HAKIOS-HVWDT: feed the Qualcomm hypervisor's virtual watchdog from a kernel thread.
++ * HAKIOS-HVWDT: feed the Qualcomm hypervisor's virtual watchdog from the kernel.
 + *
-+ * The loader arms it before the hand-off; its timeout is at most ~65 s. Upstream (loader_return.c,
-+ * boot-arg hv_wdt_pet) feeds it from a timer every 10 s with SMC 0x86000007. Our kernel has no
-+ * loader_return.c, so the only feeder is the loader's own core -- and the watchdog status the
-+ * loader prints (ctl=0 / since=...) suggests the feed does not always land. A watchdog bite is a
-+ * silent reset: no panic, black screen, crash-dump mode. Feed it every 10 s from the kernel as
-+ * well (harmless when nothing is armed) and print what the hypervisor reports, so a session's log
-+ * shows whether the watchdog was armed at all.
++ * Upstream does this in loader_return.c (boot-arg hv_wdt_pet): the loader arms the watchdog before
++ * the hand-off and its timeout is at most ~65 s; the kernel then feeds it from a timer every 10 s
++ * with SMC 0x86000007. Our kernel has no loader_return.c, and the lafa fork's loader-side feeding
++ * is a no-op once wdt_arm() has disabled the watchdog (wdt_pet()/wdt_set_ms() check wdt_armed), so
++ * if anything re-arms it during the run nothing feeds it and it bites: a silent reset -- no panic,
++ * black screen, crash-dump mode.
++ *
++ * Feed it from the kernel every 10 s: SET_TIME(65 s) moves the deadline, PET keeps it alive (the
++ * lafa fork notes that on this hypervisor PET alone may not move the deadline, so do both), and a
++ * STATUS read prints whether it is armed so the session log shows it. Harmless when nothing is
++ * armed (the SMC just returns its code).
 + */
-+#define HAKIOS_VIRT_WDT_STATUS  0x86000006ULL   /* SMCCC 0x86000005..8 (gunyah_wdt) */
++#define HAKIOS_VIRT_WDT_CONTROL 0x86000005ULL   /* SMCCC 0x86000005..8 (gunyah_wdt) */
++#define HAKIOS_VIRT_WDT_STATUS  0x86000006ULL
 +#define HAKIOS_VIRT_WDT_PET     0x86000007ULL
++#define HAKIOS_VIRT_WDT_SETTIME 0x86000008ULL
 +#define HAKIOS_HVWDT_SECONDS    10
++#define HAKIOS_HVWDT_MS         65000ULL
 +
 +static uint64_t
-+hakios_hv_smc(uint64_t id, uint64_t *r1, uint64_t *r2)
++hakios_hv_smc(uint64_t id, uint64_t a1, uint64_t a2, uint64_t *r1, uint64_t *r2)
 +{
 +	register uint64_t x0 __asm__("x0") = id;
-+	register uint64_t x1 __asm__("x1") = 0;
-+	register uint64_t x2 __asm__("x2") = 0;
++	register uint64_t x1 __asm__("x1") = a1;
++	register uint64_t x2 __asm__("x2") = a2;
 +	register uint64_t x3 __asm__("x3") = 0;
 +
 +	__asm__ volatile ("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
@@ -276,18 +283,19 @@
 +	static int chan;
 +	uint64_t ctl = 0, since = 0;
 +
-+	(void)hakios_hv_smc(HAKIOS_VIRT_WDT_STATUS, &ctl, &since);
-+	printf("HAKIOS HVWDT: status before feeding: ctl %llx since %llx\n", ctl, since);
++	(void)hakios_hv_smc(HAKIOS_VIRT_WDT_STATUS, 0, 0, &ctl, &since);
++	printf("HAKIOS HVWDT: status at start: ctl %llx since %llx\n", ctl, since);
 +	for (;;) {
-+		uint64_t r;
++		uint64_t r_time, r_pet;
 +
 +		(void)tsleep(&chan, PZERO, "hvwdt", hz * HAKIOS_HVWDT_SECONDS);
-+		r = hakios_hv_smc(HAKIOS_VIRT_WDT_PET, NULL, NULL);
++		r_time = hakios_hv_smc(HAKIOS_VIRT_WDT_SETTIME, HAKIOS_HVWDT_MS, HAKIOS_HVWDT_MS, NULL, NULL);
++		r_pet = hakios_hv_smc(HAKIOS_VIRT_WDT_PET, 0, 0, NULL, NULL);
 +		hakios_hv_wdt_pets++;
-+		if (hakios_hv_wdt_pets <= 3 || (hakios_hv_wdt_pets % 30) == 0) {
-+			(void)hakios_hv_smc(HAKIOS_VIRT_WDT_STATUS, &ctl, &since);
-+			printf("HAKIOS HVWDT: pet %llu -> %llx; status ctl %llx since %llx\n",
-+			    hakios_hv_wdt_pets, r, ctl, since);
++		if (hakios_hv_wdt_pets <= 6 || (hakios_hv_wdt_pets % 6) == 0) {
++			(void)hakios_hv_smc(HAKIOS_VIRT_WDT_STATUS, 0, 0, &ctl, &since);
++			printf("HAKIOS HVWDT: pet %llu settime=%llx pet=%llx; status ctl %llx since %llx\n",
++			    hakios_hv_wdt_pets, r_time, r_pet, ctl, since);
 +		}
 +		hakios_live_beat();     /* a watching loader sees life even when the console is quiet */
 +	}
