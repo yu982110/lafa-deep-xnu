@@ -1,17 +1,20 @@
---- a/bsd/dev/sweet_ufs.c	2026-12-11 22:22:39.441105800 +0800
-+++ b/bsd/dev/sweet_ufs.c	2026-12-11 22:22:39.467409100 +0800
-@@ -2164,6 +2164,34 @@
+--- a/bsd/dev/sweet_ufs.c	2026-12-11 22:24:40.876707700 +0800
++++ b/bsd/dev/sweet_ufs.c	2026-12-11 22:24:40.932793400 +0800
+@@ -2164,6 +2164,52 @@
  	pio.max_dev = 0;
  }
  
-+/* 9993: the PMIC set-top (S2) watchdog Android pets through qpnp-pon; ABL arms it from
-+ * phx_rus_conf.kernel_time (=240, ~24 s at 100 ms). XNU never pets it, so it bites with a
-+ * PMIC hard reset 15-33 s after the boot of our EFI. Pet = the same 0x80 to PON S2_CNTL2
-+ * (duplicate, 0x1547) that qcom_pmicwd writes every 129 s on Android. boot-arg
-+ * hakios_pmicwd_pet=N pets every N seconds; 0 (default) keeps the old behaviour. */
++/* 9993: the OPLUS PMIC watchdog (PMICWD, qcom_pmicwd.c: qpnp_pon_wd_pet()). Android keeps
++ * it alive from pmicwd_kthread by setting bit 0 of PON 0x1550 (APID 0x15, register 0x50);
++ * PMICWD is enabled with timeout 254 (~25.4 s) and reset type 7, so a boot that does not
++ * pet it gets a PMIC PS_HOLD/WARM_RESET 20-30 s in - the silent reset this port sees.
++ * ABL re-arms it on every boot, so Android-side disabling cannot hold. boot-arg
++ * hakios_pmicwd_pet=N pets every N seconds; 0 (default) leaves the old behaviour. */
++extern int pandora_spmi_read(uint16_t ppid, uint8_t reg, uint8_t *buf, unsigned n);
 +extern int pandora_spmi_write(uint16_t ppid, uint8_t reg, const uint8_t *buf, unsigned n);
 +static int pmicwd_pet_secs = -1;
 +static uint64_t pmicwd_last;
++static int pmicwd_pets = -1;
 +static void
 +pmicwd_pet(void)
 +{
@@ -25,17 +28,32 @@
 +		return;
 +	}
 +	pmicwd_last = now;
-+	uint8_t v = 0x80;
-+	int e = pandora_spmi_write(0x15, 0x47, &v, 1);   /* PON S2_CNTL2 duplicate = 0x1547 */
-+	if (e != 0) {
-+		printf("HAKIOS-PMICWD: pet write failed (%d)\n", e);
++	uint8_t v = 0;
++	int r = pandora_spmi_read(0x15, 0x50, &v, 1);
++	if (r != 0) {
++		printf("HAKIOS-PMICWD: read 0x1550 failed (%d)\n", r);
++		return;
++	}
++	if ((v & 1) == 0) {
++		uint8_t w = (uint8_t)(v | 1);
++		int e = pandora_spmi_write(0x15, 0x50, &w, 1);
++		if (e != 0) {
++			printf("HAKIOS-PMICWD: pet failed (%d)\n", e);
++		}
++	}
++	if (pmicwd_pets < 3) {
++		if (pmicwd_pets < 0) {
++			pmicwd_pets = 0;
++		}
++		printf("HAKIOS-PMICWD: pet %d, 0x1550 was 0x%x now 0x%x\n", pmicwd_pets, v, v | 1);
++		pmicwd_pets++;
 +	}
 +}
 +
  static void
  pl_thread(__unused void *arg, __unused wait_result_t wr)
  {
-@@ -2181,6 +2209,14 @@
+@@ -2181,6 +2227,14 @@
  	printf("PANDORA LOG: console log to the pinned log file every %u s%s%u\n", secs,
  	    reboot_after ? ", reset after s " : "", reboot_after);
  	uint64_t io_every = 0, io_last = start;
@@ -43,14 +61,14 @@
 +		pmicwd_pet_secs = 0;
 +		PE_parse_boot_argn("hakios_pmicwd_pet", &pmicwd_pet_secs, sizeof(pmicwd_pet_secs));
 +		if (pmicwd_pet_secs > 0) {
-+			printf("HAKIOS-PMICWD: petting the PMIC watchdog every %d s\n", pmicwd_pet_secs);
++			printf("HAKIOS-PMICWD: petting PMICWD (0x1550 bit0) every %d s\n", pmicwd_pet_secs);
 +		}
 +	}
 +	pmicwd_pet();
  	if (pl_blocks > PFD_FIRST_BLOCK) {
  		/* No dump from an earlier boot may be taken for this one's. */
  		uint64_t lba, run;
-@@ -2194,6 +2230,7 @@
+@@ -2194,6 +2248,7 @@
  	nanoseconds_to_absolutetime((uint64_t)iostats * NSEC_PER_SEC, &io_every);
  	for (;;) {
  		(void)tsleep(&pl_chan, PZERO, "pandoralog", hz * (int)secs);
