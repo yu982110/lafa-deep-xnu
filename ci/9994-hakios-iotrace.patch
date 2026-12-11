@@ -117,7 +117,7 @@
 +static void hakios_live_beat(void);
 +static void hakios_live_publish(void);
 +static void hakios_hv_wdt_start(void);
-+static void hakios_smem_start(void);
++static void hakios_pmicwd_start(void);
 +#endif
  
  static void
@@ -146,11 +146,11 @@
  	thread_t thread;
  	PE_halt_restart = pandora_halt_restart;
 +	hakios_hv_wdt_start();          /* HAKIOS-HVWDT: feed the hypervisor watchdog */
-+	hakios_smem_start();             /* HAKIOS-SMEM: dump the shared memory to the log */
++hakios_pmicwd_start();             /* HAKIOS-PMICWD: dump the PMIC PON watchdog registers */
  	if (pl_next == 0 || !su.writable) {
  		printf("PANDORA LOG: no log file (%u extents, writable %d); restart hook only\n",
  		    pl_next, su.writable);
-@@ -2450,3 +2465,358 @@
+@@ -2450,3 +2465,397 @@
  }
  #endif /* PANDORA */
  #endif /* ARM64_BOARD_CONFIG_SWEET */
@@ -318,194 +318,233 @@
 +#endif /* PANDORA */
 +#if defined(PANDORA)
 +/*
-+ * HAKIOS-SMEM: read the Qualcomm shared-memory region (0x81d00000, 2 MB, plaintext while the VM
-+ * runs; /proc/device-tree/reserved-memory/smem_region@81d00000) and put it in the persistent kernel
-+ * log, so a silent reset does not take it with it. The first pass prints the SMEM header and the
-+ * first 32 KB as hex; after that every 2 s it prints new keyword lines (aop/log/timeout/wdt/crash/
-+ * reset/qmp/...). AOP's "AOP External Log" lives in SMEM: if the hypervisor or AOP decided to reset
-+ * the VM, what it wrote before doing so is in here.
++ * HAKIOS-PMICWD: read the PMIC PON watchdog registers through the SPMI PMIC arbiter (v7, EE 0),
++ * the same path fuxi_keys.c uses. Android's oplus_bsp_dfr_pmic_watchdog driver owns the
++ * PON_PMICWD block at SPMI address 0x1500 on PMK8850 (device tree: pmk8850@0/pon_pmicwd@1500,
++ * compatible oplus,pmicwd_qpnp-power-on) and at probe writes 0x1546=0x80, 0x1547=0x80 (stage
++ * enables), 0x154A=6, 0x154B=124 (timers), 0x1550=7 (reset type). Its kthread pets it; XNU has
++ * nothing, so if the watchdog is armed at our boot it would reset through PS_HOLD -- the 900E
++ * dumps say exactly that (PMIC PON: Reset Trigger PS_HOLD, Reset Type WARM_RESET).
++ *
++ * Always dump the registers at 1,5,10,15,20,25,30,35,40 s. Boot-arg hakios_pmicwd selests an
++ * experiment: "off" clears the two 0x80 stage-enable bits, "long" pushes the two timers to
++ * their maximum, "pet" rewrites the enable bits (a harmless read-modify-write) once.
 + */
-+#define HAKIOS_SMEM_PA      0x81d00000ULL
-+#define HAKIOS_SMEM_SIZE    0x200000ULL
-+#define HAKIOS_SMEM_HEXDUMP 0x8000ULL
-+#define HAKIOS_SMEM_MAXHASH 2048
++#define HW_SPMI_CORE_PA   0x0c400000u
++#define HW_SPMI_CNFG_PA   0x0c42d000u
++#define HW_SPMI_OBS_PA    0x0c440000u
++#define HW_SPMI_CHNLS_PA  0x0c500000u
++#define HW_SPMI_MAP_OFF   0x2000u
 +
-+static vm_offset_t hakios_smem_va;
-+static uint64_t hakios_smem_hash[HAKIOS_SMEM_MAXHASH];
-+static int hakios_smem_nhash;
-+static int hakios_smem_printed;
++static vm_offset_t hw_core, hw_cnfg, hw_obs;
++static uint32_t hw_count;
++static bool hw_ready;
++static uint16_t hw_apid_pwd = 0xffff;
++static uint16_t hw_apid_pbs = 0xffff;
++static char hw_mode[24];
 +
-+static bool
-+hakios_smem_room(void)
++static uint32_t
++hw_rd(vm_offset_t base, uint32_t off)
 +{
-+	return hakios_smem_nhash < HAKIOS_SMEM_MAXHASH;
++	uint32_t v = *(volatile uint32_t *)(base + off);
++
++	__asm__ volatile("dmb oshld" ::: "memory");
++	return v;
++}
++
++static uint16_t
++hw_find(uint16_t ppid)
++{
++	uint16_t found = 0xffff;
++	unsigned found_owner = 7;
++
++	for (uint32_t i = 0; i < hw_count; ++i) {
++		uint32_t map = hw_rd(hw_core, HW_SPMI_MAP_OFF + 4u * i);
++		if (map == 0 || ((map >> 8) & 0xfffu) != ppid) {
++			continue;
++		}
++		unsigned owner = hw_rd(hw_cnfg, 4u * i) & 7u;
++		if (found == 0xffff || (owner == 0 && found_owner != 0)) {
++			found = (uint16_t)i;
++			found_owner = owner;
++		}
++	}
++	return found;
 +}
 +
 +static bool
-+hakios_smem_keyword(const char *s, size_t n)
++hw_read(uint16_t apid, uint8_t reg, uint8_t *out)
 +{
-+	static const char *keys[] = {
-+		"aop", "log", "timeo", "wdt", "watchdog", "qmp", "smem", "error", "fail",
-+		"crash", "reset", "apps", "assert", "dump", "fatal", "abort", "pmic", "warn",
-+	};
-+	size_t k;
++	uint32_t off = 0x20u * apid;
++	uint32_t cmd = (1u << 27) | ((uint32_t)reg << 4);
++	unsigned i;
 +
-+	for (k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
-+		size_t kn = 0, i;
-+		while (keys[k][kn] != 0) {
-+			kn++;
-+		}
-+		if (kn > n) {
-+			continue;
-+		}
-+		for (i = 0; i + kn <= n; i++) {
-+			size_t j = 0;
-+			while (j < kn) {
-+				char a = s[i + j];
-+				if (a >= 'A' && a <= 'Z') {
-+					a = (char)(a - 'A' + 'a');
-+				}
-+				if (a != keys[k][j]) {
-+					break;
-+				}
-+				j++;
++	__asm__ volatile("dmb oshst" ::: "memory");
++	*(volatile uint32_t *)(hw_obs + off) = cmd;
++	__asm__ volatile("dsb osh" ::: "memory");
++	for (i = 0; i < 1000; i++) {
++		uint32_t st = hw_rd(hw_obs, off + 0x08u);
++		if (st & 1u) {
++			if (st & 0x0eu) {
++				return false;
 +			}
-+			if (j == kn) {
-+				return true;
-+			}
++			*out = (uint8_t)hw_rd(hw_obs, off + 0x18u);
++			return true;
 +		}
++		delay(1);
 +	}
 +	return false;
 +}
 +
-+static void
-+hakios_smem_hexdump(const uint8_t *base, uint64_t len)
++static vm_offset_t hw_chan[512];
++
++static bool
++hw_write(uint16_t apid, uint8_t reg, uint8_t val)
 +{
-+	char line[128];
-+	uint64_t off;
++	vm_offset_t chan;
++	unsigned i;
++	uint32_t st;
 +
-+	for (off = 0; off + 16 <= len; off += 16) {
-+		int k;
-+		size_t n = 0;
-+		static const char hexd[] = "0123456789abcdef";
++	if (apid == 0xffff) {
++		return false;
++	}
++	if (hw_chan[apid] == 0) {
++		hw_chan[apid] = ml_io_map(HW_SPMI_CHNLS_PA + 0x1000u * apid, 0x1000);
++	}
++	chan = hw_chan[apid];
++	if (chan == 0) {
++		return false;
++	}
++	*(volatile uint32_t *)(chan + 0x10u) = val;
++	__asm__ volatile("dmb oshst" ::: "memory");
++	*(volatile uint32_t *)(chan + 0x00u) = (uint32_t)reg << 4;
++	__asm__ volatile("dsb osh" ::: "memory");
++	for (i = 0; i < 1000; i++) {
++		st = hw_rd(chan, 0x08u);
++		if (st & 1u) {
++			return (st & 0x0eu) == 0;
++		}
++		delay(1);
++	}
++	return false;
++}
 +
-+		line[n++] = 'S';
-+		line[n++] = 'M';
-+		line[n++] = 'H';
-+		line[n++] = ' ';
-+		for (k = 3; k >= 0; k--) {
-+			line[n++] = hexd[(off >> (k * 4)) & 0xf];
-+		}
-+		line[n++] = ':';
++static bool
++hw_mask_write(uint16_t apid, uint8_t reg, uint8_t mask, uint8_t val)
++{
++	uint8_t cur = 0;
++
++	if (!hw_read(apid, reg, &cur)) {
++		return false;
++	}
++	return hw_write(apid, reg, (uint8_t)((cur & (uint8_t)~mask) | (val & mask)));
++}
++
++static void
++hw_dump(const char *tag, uint16_t apid, int len)
++{
++	uint8_t v[16];
++	int base, k;
++
++	if (apid == 0xffff) {
++		printf("HAKIOS PMICWD: %s apid none\n", tag);
++		return;
++	}
++	for (base = 0; base < len; base += 16) {
 +		for (k = 0; k < 16; k++) {
-+			line[n++] = ' ';
-+			line[n++] = hexd[base[off + k] >> 4];
-+			line[n++] = hexd[base[off + k] & 0xf];
++			v[k] = 0;
++			(void)hw_read(apid, (uint8_t)(base + k), &v[k]);
 +		}
-+		line[n++] = ' ';
-+		for (k = 0; k < 16; k++) {
-+			uint8_t b = base[off + k];
-+			line[n++] = (b >= 0x20 && b < 0x7f) ? (char)b : '.';
-+		}
-+		line[n] = 0;
-+		printf("%s\n", line);
-+		if (hakios_smem_printed++ >= 6000) {
-+			return;
-+		}
++		printf("HAKIOS PMICWD: %s %02x: %02x %02x %02x %02x %02x %02x %02x %02x"
++		    " %02x %02x %02x %02x %02x %02x %02x %02x\n", tag, base,
++		    v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7],
++		    v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
 +	}
 +}
 +
 +static void
-+hakios_smem_scan(int first)
++hw_experiment(void)
 +{
-+	const uint8_t *base;
-+	uint64_t i;
++	bool a, b;
 +
-+	if (hakios_smem_va == 0) {
-+		hakios_smem_va = ml_io_map(HAKIOS_SMEM_PA, HAKIOS_SMEM_SIZE);
-+		if (hakios_smem_va == 0) {
-+			printf("HAKIOS SMEM: ml_io_map failed\n");
-+			return;
-+		}
-+		printf("HAKIOS SMEM: mapped %llx -> %llx magic %c%c%c%c\n", HAKIOS_SMEM_PA,
-+		    (uint64_t)hakios_smem_va, ((const char *)(uintptr_t)hakios_smem_va)[0],
-+		    ((const char *)(uintptr_t)hakios_smem_va)[1],
-+		    ((const char *)(uintptr_t)hakios_smem_va)[2],
-+		    ((const char *)(uintptr_t)hakios_smem_va)[3]);
++	if (hw_mode[0] == 0) {
++		return;
 +	}
-+	base = (const uint8_t *)(uintptr_t)hakios_smem_va;
-+	if (first) {
-+		hakios_smem_hexdump(base, HAKIOS_SMEM_HEXDUMP);
-+		printf("HAKIOS SMEM: hexdump done, scanning strings\n");
-+	}
-+	for (i = 0; i < HAKIOS_SMEM_SIZE; i++) {
-+		const char *s = (const char *)&base[i];
-+		size_t n = 0, j;
-+		uint64_t h;
-+		bool seen = false;
-+
-+		if (base[i] < 0x20 || base[i] > 0x7e) {
-+			continue;
-+		}
-+		while (i + n < HAKIOS_SMEM_SIZE && n < 180 && base[i + n] >= 0x20 && base[i + n] <= 0x7e) {
-+			n++;
-+		}
-+		if (n < 12) {
-+			i += n;
-+			continue;
-+		}
-+		h = 0xcbf29ce484222325ULL;
-+		for (j = 0; j < n; j++) {
-+			h ^= (uint8_t)s[j];
-+			h *= 0x100000001b3ULL;
-+		}
-+		for (j = 0; j < (size_t)hakios_smem_nhash; j++) {
-+			if (hakios_smem_hash[j] == h) {
-+				seen = true;
-+				break;
-+			}
-+		}
-+		if (!seen && hakios_smem_room()) {
-+			hakios_smem_hash[hakios_smem_nhash++] = h;
-+		}
-+		if (!seen && hakios_smem_keyword(s, n)) {
-+			char line[200];
-+			for (j = 0; j < n && j < sizeof(line) - 1; j++) {
-+				line[j] = s[j];
-+			}
-+			line[j] = 0;
-+			printf("HAKIOS SMEM: @%06llx %s\n", i, line);
-+			if (++hakios_smem_printed >= 6000) {
-+				printf("HAKIOS SMEM: line limit reached\n");
-+				return;
-+			}
-+		}
-+		i += n - 1;
++	if (hw_mode[0] == 'o' && hw_mode[1] == 'f') {          /* off */
++		a = hw_mask_write(hw_apid_pwd, 0x46, 0x80, 0x00);
++		b = hw_mask_write(hw_apid_pwd, 0x47, 0x80, 0x00);
++		printf("HAKIOS PMICWD: off: disable 46=%d 47=%d\n", (uint64_t)a, (uint64_t)b);
++	} else if (hw_mode[0] == 'l') {                        /* long */
++		a = hw_write(hw_apid_pwd, 0x4a, 0x7f);
++		b = hw_write(hw_apid_pwd, 0x4b, 0x7f);
++		printf("HAKIOS PMICWD: long: timers 4a=%d 4b=%d\n", (uint64_t)a, (uint64_t)b);
++	} else if (hw_mode[0] == 'p') {                        /* pet: rewrite enables */
++		a = hw_mask_write(hw_apid_pwd, 0x46, 0x80, 0x80);
++		b = hw_mask_write(hw_apid_pwd, 0x47, 0x80, 0x80);
++		printf("HAKIOS PMICWD: pet: 46=%d 47=%d\n", (uint64_t)a, (uint64_t)b);
 +	}
 +}
 +
 +static void
-+hakios_smem_thread(__unused void *arg, __unused wait_result_t wr)
++hw_init(void)
++{
++	uint32_t version;
++
++	hw_core = ml_io_map(HW_SPMI_CORE_PA, 0x2000);
++	hw_cnfg = ml_io_map(HW_SPMI_CNFG_PA, 0x1000);
++	hw_obs = ml_io_map(HW_SPMI_OBS_PA, 0x10000);
++	if (hw_core == 0 || hw_cnfg == 0 || hw_obs == 0) {
++		printf("HAKIOS PMICWD: ml_io_map failed\n");
++		return;
++	}
++	version = hw_rd(hw_core, 0);
++	hw_count = hw_rd(hw_core, 4) & 0x7ffu;
++	if (version < 0x50000000u || version >= 0x70000000u || hw_count == 0 || hw_count > 512) {
++		printf("HAKIOS PMICWD: unsupported arb %x apids %u\n", version, (uint64_t)hw_count);
++		return;
++	}
++	hw_apid_pwd = hw_find(0x015u);
++	hw_apid_pbs = hw_find(0x008u);
++	if (!PE_parse_boot_arg_str("hakios_pmicwd", hw_mode, sizeof(hw_mode))) {
++		hw_mode[0] = 0;
++	}
++	printf("HAKIOS PMICWD: arb %x apids %u pwd %u pbs %u mode '%s'\n", version,
++	    (uint64_t)hw_count, (uint64_t)hw_apid_pwd, (uint64_t)hw_apid_pbs, hw_mode);
++	hw_ready = true;
++}
++
++static void
++hw_thread(__unused void *arg, __unused wait_result_t wr)
 +{
 +	static int chan;
-+	int pass;
++	static const int when[] = { 1, 5, 10, 15, 20, 25, 30, 35, 40 };
 +
-+	(void)tsleep(&chan, PZERO, "smem", hz * 5);
-+	for (pass = 0; pass < 900; pass++) {
-+		hakios_smem_scan(pass == 0);
-+		(void)tsleep(&chan, PZERO, "smem", hz * 2);
++	(void)tsleep(&chan, PZERO, "pmicwd", hz * 1);
++	hw_init();
++	if (!hw_ready) {
++		return;
 +	}
++	hw_experiment();
++	for (unsigned i = 0; i < sizeof(when) / sizeof(when[0]); i++) {
++		if (i != 0) {
++			(void)tsleep(&chan, PZERO, "pmicwd", hz * (when[i] - when[i - 1]));
++		}
++		printf("HAKIOS PMICWD: ---- at %d s ----\n", (uint64_t)when[i]);
++		hw_dump("pwd", hw_apid_pwd, 0x60);
++		hw_dump("pbs", hw_apid_pbs, 0x60);
++	}
++	printf("HAKIOS PMICWD: done\n");
 +}
 +
 +static void
-+hakios_smem_start(void)
++hakios_pmicwd_start(void)
 +{
 +	thread_t thread;
 +
-+	if (kernel_thread_start(hakios_smem_thread, NULL, &thread) == KERN_SUCCESS) {
++	if (kernel_thread_start(hw_thread, NULL, &thread) == KERN_SUCCESS) {
 +		thread_deallocate(thread);
 +	} else {
-+		printf("HAKIOS SMEM: kernel_thread_start failed\n");
++		printf("HAKIOS PMICWD: kernel_thread_start failed\n");
 +	}
 +}
 +#endif /* PANDORA */
