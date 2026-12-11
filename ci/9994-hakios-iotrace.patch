@@ -1,94 +1,3 @@
---- /dev/null
-+++ b/osfmk/arm/pd_trace.h
-@@ -0,0 +1,88 @@
-+/*
-+ * PD-TRACE (patch 9994): a per-CPU live record of the kernel's scene for the minutes before a silent
-+ * hypervisor reset. Every sampling point (the 200 ms tick, execve, AKS, NVRAM writes, pmap failures, GIC
-+ * interrupts) writes one fixed-size entry to that CPU's ring: the time, the thread and pid, the
-+ * registers (pc/lr/sp and up to PD_STACK_FRAMES kernel frame return addresses) and two best-effort
-+ * kernel-thread slots. The tick samples every online CPU in that CPU's own interrupt context (cpu_xcall),
-+ * so its entries are the active threads of all CPUs, not the sampler's. The writer is lock-free
-+ * (seqlock, atomic slot allocation), takes no lock, allocates nothing and never prints;
-+ * bsd/dev/sweet_ufs.c's log thread prints the entries not yet printed (pd_trace_dump) into the persistent
-+ * console log at each flush. Boot-arg hakios_trace=1 turns the sampler on (pd_trace_start, called by
-+ * sweet_ufs_init).
-+ */
-+#ifndef _PD_TRACE_H_
-+#define _PD_TRACE_H_
-+
-+#if defined(PANDORA)
-+
-+#include <stdint.h>
-+
-+#ifdef __cplusplus
-+extern "C" {
-+#endif
-+
-+#define PD_RING_SZ        256           /* entries per CPU, a power of two */
-+#define PD_STACK_FRAMES   8             /* kernel frame return addresses per sample */
-+#define PD_MAX_CPUS       8
-+#define PD_KTHREAD_SLOTS  2
-+
-+enum pd_evt_type {
-+	PD_EVT_PERIODIC     = 1,        /* all CPUs, every 200 ms (each CPU's active thread) */
-+	PD_EVT_EXEC_ENTER   = 2,
-+	PD_EVT_EXEC_RET     = 3,
-+	PD_EVT_SPAWN_ENTER  = 4,
-+	PD_EVT_SPAWN_RET    = 5,
-+	PD_EVT_AKS_ENTER    = 6,
-+	PD_EVT_AKS_RET      = 7,
-+	PD_EVT_NVRAM_ENTER  = 8,
-+	PD_EVT_NVRAM_RET    = 9,
-+	PD_EVT_PMAP_FAIL    = 10,
-+	PD_EVT_ZONE_FAIL    = 11,
-+	PD_EVT_GIC_ENTER    = 12,
-+	PD_EVT_GIC_EOI      = 13,
-+	PD_EVT_GIC_SPURIOUS = 14,
-+};
-+
-+typedef struct pd_frame {
-+	uint64_t pc, lr, sp;
-+	uint64_t stack[PD_STACK_FRAMES];
-+} pd_frame_t;
-+
-+typedef struct pd_kthread_slot {
-+	uint64_t thread;
-+	int32_t  pid;
-+	uint32_t flags;
-+	uint64_t pc, lr, sp;
-+} pd_kthread_slot_t;
-+
-+typedef struct pd_evt {
-+	uint32_t seq;                   /* 2n+1 while writing, 2n+2 once valid */
-+	uint16_t type;
-+	uint16_t cpu;
-+	uint64_t ts;
-+	uint64_t thread;
-+	int32_t  pid;
-+	uint32_t flags;                 /* bit0: taken in an interrupt, bit1: preemption off, bit2: 0 (no arm64 in_exception test) */
-+	uint64_t arg0, arg1;
-+	pd_frame_t active;
-+	pd_kthread_slot_t kth[PD_KTHREAD_SLOTS];
-+} pd_evt_t;
-+
-+typedef struct pd_cpu_ring {
-+	uint32_t wr_seq;                /* samples started on this CPU */
-+	uint32_t pad;
-+	pd_evt_t evt[PD_RING_SZ];
-+} pd_cpu_ring_t;
-+
-+extern pd_cpu_ring_t pd_rings[PD_MAX_CPUS];
-+
-+void pd_trace_start(void);
-+void pd_sample(uint16_t type, uint64_t arg0, uint64_t arg1);
-+void pd_trace_dump(void);
-+
-+#ifdef __cplusplus
-+}
-+#endif
-+
-+#endif /* PANDORA */
-+#endif /* _PD_TRACE_H_ */
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
 @@ -33,6 +33,7 @@
@@ -129,10 +38,78 @@
  }
  
  /* 0208: each line starts with "[ssssss.mmm] ", the time since the first log byte. */
-@@ -2194,6 +2204,10 @@
+@@ -2164,6 +2174,51 @@
+ 	pio.max_dev = 0;
+ }
+ 
++/* HAKIOS-PMICWD (folded into 9994): OPLUS PMIC watchdog (qcom_pmicwd.c qpnp_pon_wd_pet()).
++ * ABL arms it (phx_rus_conf.kernel_time=240) with timeout 254 (~25.4 s), reset type 7;
++ * Android pets it from pmicwd_kthread, XNU never did, so PMIC pulled PS_HOLD 20-30 s into
++ * every boot (the silent reset). Pet = set bit 0 of PON 0x1550 (APID 0x15, reg 0x50).
++ * boot-arg hakios_pmicwd_pet=N pets every N seconds; 0 (default) keeps old behaviour. */
++extern int pandora_spmi_read(uint16_t ppid, uint8_t reg, uint8_t *buf, unsigned n);
++extern int pandora_spmi_write(uint16_t ppid, uint8_t reg, const uint8_t *buf, unsigned n);
++static int pmicwd_pet_secs = -1;
++static uint64_t pmicwd_last;
++static int pmicwd_pets = -1;
++static void
++pmicwd_pet(void)
++{
++	if (pmicwd_pet_secs <= 0) {
++		return;
++	}
++	uint64_t now = mach_absolute_time();
++	uint64_t every;
++	nanoseconds_to_absolutetime((uint64_t)pmicwd_pet_secs * NSEC_PER_SEC, &every);
++	if (pmicwd_last && now - pmicwd_last < every) {
++		return;
++	}
++	pmicwd_last = now;
++	uint8_t v = 0;
++	int r = pandora_spmi_read(0x15, 0x50, &v, 1);
++	if (r != 0) {
++		printf("HAKIOS-PMICWD: read 0x1550 failed (%d)\n", r);
++		return;
++	}
++	if ((v & 1) == 0) {
++		uint8_t w = (uint8_t)(v | 1);
++		int e = pandora_spmi_write(0x15, 0x50, &w, 1);
++		if (e != 0) {
++			printf("HAKIOS-PMICWD: pet failed (%d)\n", e);
++		}
++	}
++	if (pmicwd_pets < 3) {
++		if (pmicwd_pets < 0) {
++			pmicwd_pets = 0;
++		}
++		printf("HAKIOS-PMICWD: pet %d, 0x1550 was 0x%x now 0x%x\n", pmicwd_pets, v, v | 1);
++		pmicwd_pets++;
++	}
++}
++
+ static void
+ pl_thread(__unused void *arg, __unused wait_result_t wr)
+ {
+@@ -2181,6 +2236,14 @@
+ 	printf("PANDORA LOG: console log to the pinned log file every %u s%s%u\n", secs,
+ 	    reboot_after ? ", reset after s " : "", reboot_after);
+ 	uint64_t io_every = 0, io_last = start;
++	if (pmicwd_pet_secs < 0) {
++		pmicwd_pet_secs = 0;
++		PE_parse_boot_argn("hakios_pmicwd_pet", &pmicwd_pet_secs, sizeof(pmicwd_pet_secs));
++		if (pmicwd_pet_secs > 0) {
++			printf("HAKIOS-PMICWD: petting PMICWD (0x1550 bit0) every %d s\n", pmicwd_pet_secs);
++		}
++	}
++	pmicwd_pet();
+ 	if (pl_blocks > PFD_FIRST_BLOCK) {
+ 		/* No dump from an earlier boot may be taken for this one's. */
+ 		uint64_t lba, run;
+@@ -2194,6 +2257,11 @@
  	nanoseconds_to_absolutetime((uint64_t)iostats * NSEC_PER_SEC, &io_every);
  	for (;;) {
  		(void)tsleep(&pl_chan, PZERO, "pandoralog", hz * (int)secs);
++		pmicwd_pet();
 +		hakios_live_beat();
 +		hakios_live_publish();
 +		/* 9994 PD-TRACE: print the newly sampled entries into the console ring before the flush. */
@@ -140,7 +117,7 @@
  		lck_mtx_lock(&sweet_ufs_lock);
  		uint64_t now = mach_absolute_time();
  		if (io_every && now - io_last >= io_every) {
-@@ -2243,6 +2257,7 @@
+@@ -2243,6 +2311,7 @@
  {
  	thread_t thread;
  	PE_halt_restart = pandora_halt_restart;
@@ -148,7 +125,7 @@
  	if (pl_next == 0 || !su.writable) {
  		printf("PANDORA LOG: no log file (%u extents, writable %d); restart hook only\n",
  		    pl_next, su.writable);
-@@ -2450,3 +2465,165 @@
+@@ -2450,3 +2519,165 @@
  }
  #endif /* PANDORA */
  #endif /* ARM64_BOARD_CONFIG_SWEET */
@@ -314,6 +291,97 @@
 +	}
 +}
 +#endif /* PANDORA */
+--- /dev/null
++++ b/osfmk/arm/pd_trace.h
+@@ -0,0 +1,88 @@
++/*
++ * PD-TRACE (patch 9994): a per-CPU live record of the kernel's scene for the minutes before a silent
++ * hypervisor reset. Every sampling point (the 200 ms tick, execve, AKS, NVRAM writes, pmap failures, GIC
++ * interrupts) writes one fixed-size entry to that CPU's ring: the time, the thread and pid, the
++ * registers (pc/lr/sp and up to PD_STACK_FRAMES kernel frame return addresses) and two best-effort
++ * kernel-thread slots. The tick samples every online CPU in that CPU's own interrupt context (cpu_xcall),
++ * so its entries are the active threads of all CPUs, not the sampler's. The writer is lock-free
++ * (seqlock, atomic slot allocation), takes no lock, allocates nothing and never prints;
++ * bsd/dev/sweet_ufs.c's log thread prints the entries not yet printed (pd_trace_dump) into the persistent
++ * console log at each flush. Boot-arg hakios_trace=1 turns the sampler on (pd_trace_start, called by
++ * sweet_ufs_init).
++ */
++#ifndef _PD_TRACE_H_
++#define _PD_TRACE_H_
++
++#if defined(PANDORA)
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define PD_RING_SZ        256           /* entries per CPU, a power of two */
++#define PD_STACK_FRAMES   8             /* kernel frame return addresses per sample */
++#define PD_MAX_CPUS       8
++#define PD_KTHREAD_SLOTS  2
++
++enum pd_evt_type {
++	PD_EVT_PERIODIC     = 1,        /* all CPUs, every 200 ms (each CPU's active thread) */
++	PD_EVT_EXEC_ENTER   = 2,
++	PD_EVT_EXEC_RET     = 3,
++	PD_EVT_SPAWN_ENTER  = 4,
++	PD_EVT_SPAWN_RET    = 5,
++	PD_EVT_AKS_ENTER    = 6,
++	PD_EVT_AKS_RET      = 7,
++	PD_EVT_NVRAM_ENTER  = 8,
++	PD_EVT_NVRAM_RET    = 9,
++	PD_EVT_PMAP_FAIL    = 10,
++	PD_EVT_ZONE_FAIL    = 11,
++	PD_EVT_GIC_ENTER    = 12,
++	PD_EVT_GIC_EOI      = 13,
++	PD_EVT_GIC_SPURIOUS = 14,
++};
++
++typedef struct pd_frame {
++	uint64_t pc, lr, sp;
++	uint64_t stack[PD_STACK_FRAMES];
++} pd_frame_t;
++
++typedef struct pd_kthread_slot {
++	uint64_t thread;
++	int32_t  pid;
++	uint32_t flags;
++	uint64_t pc, lr, sp;
++} pd_kthread_slot_t;
++
++typedef struct pd_evt {
++	uint32_t seq;                   /* 2n+1 while writing, 2n+2 once valid */
++	uint16_t type;
++	uint16_t cpu;
++	uint64_t ts;
++	uint64_t thread;
++	int32_t  pid;
++	uint32_t flags;                 /* bit0: taken in an interrupt, bit1: preemption off, bit2: 0 (no arm64 in_exception test) */
++	uint64_t arg0, arg1;
++	pd_frame_t active;
++	pd_kthread_slot_t kth[PD_KTHREAD_SLOTS];
++} pd_evt_t;
++
++typedef struct pd_cpu_ring {
++	uint32_t wr_seq;                /* samples started on this CPU */
++	uint32_t pad;
++	pd_evt_t evt[PD_RING_SZ];
++} pd_cpu_ring_t;
++
++extern pd_cpu_ring_t pd_rings[PD_MAX_CPUS];
++
++void pd_trace_start(void);
++void pd_sample(uint16_t type, uint64_t arg0, uint64_t arg1);
++void pd_trace_dump(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* PANDORA */
++#endif /* _PD_TRACE_H_ */
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -111,6 +111,9 @@
