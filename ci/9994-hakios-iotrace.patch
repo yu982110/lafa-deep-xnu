@@ -146,11 +146,11 @@
  	thread_t thread;
  	PE_halt_restart = pandora_halt_restart;
 +	hakios_hv_wdt_start();          /* HAKIOS-HVWDT: feed the hypervisor watchdog */
-+hakios_pmicwd_start();             /* HAKIOS-PMICWD: dump the PMIC PON watchdog registers */
++hakios_pmicwd_start();             /* HAKIOS-PMICWD: dump/touch the PMIC PON watchdog registers */
  	if (pl_next == 0 || !su.writable) {
  		printf("PANDORA LOG: no log file (%u extents, writable %d); restart hook only\n",
  		    pl_next, su.writable);
-@@ -2450,3 +2465,397 @@
+@@ -2450,3 +2465,418 @@
  }
  #endif /* PANDORA */
  #endif /* ARM64_BOARD_CONFIG_SWEET */
@@ -318,17 +318,21 @@
 +#endif /* PANDORA */
 +#if defined(PANDORA)
 +/*
-+ * HAKIOS-PMICWD: read the PMIC PON watchdog registers through the SPMI PMIC arbiter (v7, EE 0),
-+ * the same path fuxi_keys.c uses. Android's oplus_bsp_dfr_pmic_watchdog driver owns the
-+ * PON_PMICWD block at SPMI address 0x1500 on PMK8850 (device tree: pmk8850@0/pon_pmicwd@1500,
-+ * compatible oplus,pmicwd_qpnp-power-on) and at probe writes 0x1546=0x80, 0x1547=0x80 (stage
-+ * enables), 0x154A=6, 0x154B=124 (timers), 0x1550=7 (reset type). Its kthread pets it; XNU has
-+ * nothing, so if the watchdog is armed at our boot it would reset through PS_HOLD -- the 900E
-+ * dumps say exactly that (PMIC PON: Reset Trigger PS_HOLD, Reset Type WARM_RESET).
++ * HAKIOS-PMICWD: read (and with boot args, drive) the PMIC PON watchdog registers through the SPMI
++ * PMIC arbiter (v7, EE 0), same path as fuxi_keys.c. Decoded from this phone's own
++ * oplus_bsp_dfr_pmic_watchdog.ko (SM8850 build):
++ *   PON_PMICWD base 0x1500 (device tree pmk8850@0/pon_pmicwd@1500, compatible
++ *   oplus,pmicwd_qpnp-power-on); probe writes 0x154A=6 (S1 timer), 0x154B=124 (S2 timer),
++ *   0x1550=7 (S2 control/reset type), 0x1546=0x80 and 0x1547=0x80 (enable bits).
++ *   qpnp_pon_wd_pet() sets bit 0 of 0x1550 (the kick).
++ * Android's pmicwd kthread kicks it; XNU has nothing, so if the watchdog is armed at our boot it
++ * resets through PS_HOLD -- exactly what the 900E dumps show.
 + *
-+ * Always dump the registers at 1,5,10,15,20,25,30,35,40 s. Boot-arg hakios_pmicwd selests an
-+ * experiment: "off" clears the two 0x80 stage-enable bits, "long" pushes the two timers to
-+ * their maximum, "pet" rewrites the enable bits (a harmless read-modify-write) once.
++ * Boot-arg hakios_pmicwd selects an experiment (default: just dump):
++ *   off  - clear bit 7 of 0x1546 and 0x1547 (the two enable bits)
++ *   pet  - kick bit 0 of 0x1550 once a second
++ *   long - set both timers to 0x7f
++ * A compact key line (0x1546/47/4A/4B/50) is printed with every dump.
 + */
 +#define HW_SPMI_CORE_PA   0x0c400000u
 +#define HW_SPMI_CNFG_PA   0x0c42d000u
@@ -441,6 +445,20 @@
 +}
 +
 +static void
++hw_key_line(void)
++{
++	uint8_t a = 0, b = 0, c = 0, d = 0, e = 0;
++
++	(void)hw_read(hw_apid_pwd, 0x46, &a);
++	(void)hw_read(hw_apid_pwd, 0x47, &b);
++	(void)hw_read(hw_apid_pwd, 0x4a, &c);
++	(void)hw_read(hw_apid_pwd, 0x4b, &d);
++	(void)hw_read(hw_apid_pwd, 0x50, &e);
++	printf("HAKIOS PMICWD: key 46=%02x 47=%02x 4a=%02x 4b=%02x 50=%02x\n",
++	    a, b, c, d, e);
++}
++
++static void
 +hw_dump(const char *tag, uint16_t apid, int len)
 +{
 +	uint8_t v[16];
@@ -463,26 +481,25 @@
 +}
 +
 +static void
-+hw_experiment(void)
++hw_mode_start(void)
 +{
-+	bool a, b;
++	if (hw_mode[0] == 'o' && hw_mode[1] == 'f') {
++		bool a = hw_mask_write(hw_apid_pwd, 0x46, 0x80, 0x00);
++		bool b = hw_mask_write(hw_apid_pwd, 0x47, 0x80, 0x00);
 +
-+	if (hw_mode[0] == 0) {
-+		return;
++		printf("HAKIOS PMICWD: off 46=%d 47=%d\n", (uint64_t)a, (uint64_t)b);
++	} else if (hw_mode[0] == 'l') {
++		bool a = hw_write(hw_apid_pwd, 0x4a, 0x7f);
++		bool b = hw_write(hw_apid_pwd, 0x4b, 0x7f);
++
++		printf("HAKIOS PMICWD: long 4a=%d 4b=%d\n", (uint64_t)a, (uint64_t)b);
 +	}
-+	if (hw_mode[0] == 'o' && hw_mode[1] == 'f') {          /* off */
-+		a = hw_mask_write(hw_apid_pwd, 0x46, 0x80, 0x00);
-+		b = hw_mask_write(hw_apid_pwd, 0x47, 0x80, 0x00);
-+		printf("HAKIOS PMICWD: off: disable 46=%d 47=%d\n", (uint64_t)a, (uint64_t)b);
-+	} else if (hw_mode[0] == 'l') {                        /* long */
-+		a = hw_write(hw_apid_pwd, 0x4a, 0x7f);
-+		b = hw_write(hw_apid_pwd, 0x4b, 0x7f);
-+		printf("HAKIOS PMICWD: long: timers 4a=%d 4b=%d\n", (uint64_t)a, (uint64_t)b);
-+	} else if (hw_mode[0] == 'p') {                        /* pet: rewrite enables */
-+		a = hw_mask_write(hw_apid_pwd, 0x46, 0x80, 0x80);
-+		b = hw_mask_write(hw_apid_pwd, 0x47, 0x80, 0x80);
-+		printf("HAKIOS PMICWD: pet: 46=%d 47=%d\n", (uint64_t)a, (uint64_t)b);
-+	}
++}
++
++static bool
++hw_mode_pet(void)
++{
++	return hw_mode[0] == 'p';
 +}
 +
 +static void
@@ -517,21 +534,25 @@
 +hw_thread(__unused void *arg, __unused wait_result_t wr)
 +{
 +	static int chan;
-+	static const int when[] = { 1, 5, 10, 15, 20, 25, 30, 35, 40 };
 +
 +	(void)tsleep(&chan, PZERO, "pmicwd", hz * 1);
 +	hw_init();
 +	if (!hw_ready) {
 +		return;
 +	}
-+	hw_experiment();
-+	for (unsigned i = 0; i < sizeof(when) / sizeof(when[0]); i++) {
-+		if (i != 0) {
-+			(void)tsleep(&chan, PZERO, "pmicwd", hz * (when[i] - when[i - 1]));
++	hw_mode_start();
++	for (int t = 1; t <= 45; t++) {
++		(void)tsleep(&chan, PZERO, "pmicwd", hz * 1);
++		if (hw_mode_pet() && t >= 2) {
++			(void)hw_mask_write(hw_apid_pwd, 0x50, 0x01, 0x01);
 +		}
-+		printf("HAKIOS PMICWD: ---- at %d s ----\n", (uint64_t)when[i]);
-+		hw_dump("pwd", hw_apid_pwd, 0x60);
-+		hw_dump("pbs", hw_apid_pbs, 0x60);
++		if (t == 1 || t == 5 || t == 10 || t == 15 || t == 20 || t == 25 || t == 30 ||
++		    t == 35 || t == 40 || t == 45) {
++			printf("HAKIOS PMICWD: ---- at %d s ----\n", (uint64_t)t);
++			hw_key_line();
++			hw_dump("pwd", hw_apid_pwd, 0x60);
++			hw_dump("pbs", hw_apid_pbs, 0x60);
++		}
 +	}
 +	printf("HAKIOS PMICWD: done\n");
 +}
