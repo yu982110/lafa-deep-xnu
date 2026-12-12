@@ -1,0 +1,36 @@
+name: build-hakios-userland
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch hakios sources
+        run: |
+          set -eux
+          git clone --depth 1 https://github.com/oosexgang/hakios-xnu-kernel.git hakios
+          git -C hakios fetch --depth 1 origin f6255b626910bede2f147b91f763af359119fd9f || true
+          git -C hakios checkout f6255b626910bede2f147b91f763af359119fd9f || true
+          cd hakios/userland/userland && ls src/inject.c src/inject_sb.c
+      - name: build injected libraries
+        run: |
+          set -eux
+          SDK=\
+          cd hakios/userland/userland
+          mkdir -p out
+          INC="-Isrc -I../components"
+          xcrun clang -target arm64-apple-ios16.0 -isysroot "\" -arch arm64 -O1 \
+            -dynamiclib -install_name /usr/lib/libhakios.dylib \
+            -framework CoreFoundation -framework IOKit -lobjc \ \
+            -o out/libhakios.dylib src/inject.c
+          xcrun clang -target arm64-apple-ios16.0 -isysroot "\" -arch arm64 -O1 \
+            -dynamiclib -install_name /usr/lib/libhakios-sb.dylib \
+            -framework CoreFoundation -framework IOKit -lobjc \ \
+            -o out/libhakios-sb.dylib src/inject_sb.c
+          codesign -f -s - out/libhakios.dylib out/libhakios-sb.dylib
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakios-userland
+          path: hakios/userland/userland/out/libhakios*.dylib
