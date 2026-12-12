@@ -28,7 +28,7 @@
  mach_msg_trap_receive(
  	/* shared args between send and receive */
  	mach_vm_address_t   msg_addr,
-@@ -893,8 +903,34 @@
+@@ -893,8 +903,36 @@
  	ipc_space_t        space = current_space();
  	mach_msg_return_t  mr = MACH_MSG_SUCCESS;
  
@@ -39,7 +39,7 @@
 +	 * never arrives.  Off unless boot-arg sweetmsgto=MS is given. */
 +	{
 +		static int sweet_msgto_ms = -1;
-+		static int sweet_msg_logged = 0;
++		static unsigned int sweet_msg_hits = 0;
 +		if (sweet_msgto_ms < 0) {
 +			unsigned int v = 0;
 +			if (!PE_parse_boot_argn("sweetmsgto", &v, sizeof(v))) {
@@ -53,9 +53,11 @@
 +		    current_task() == sweet_bbd_task) {
 +			option64 |= MACH_RCV_TIMEOUT;
 +			msg_timeout = (mach_msg_timeout_t)sweet_msgto_ms;
-+			if (!sweet_msg_logged) {
-+				sweet_msg_logged = 1;
-+				printf("SWEET MSG: backboardd receive bounded to %d ms\n", sweet_msgto_ms);
++			sweet_msg_hits++;
++			if (sweet_msg_hits <= 40) {
++				printf("SWEET MSG: bound hit %u tid %llu rcv %u\n",
++				    sweet_msg_hits, (unsigned long long)current_thread()->thread_id,
++				    (unsigned int)rcv_name);
 +			}
 +		}
 +	}
