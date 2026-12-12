@@ -1,0 +1,54 @@
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+index 5687b64..625cde5 100755
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -5080,7 +5080,24 @@ is_io_connect_method
+ 		ret = gIOUCFilterCallbacks->io_filter_applier(client, filterPolicy, io_filter_type_external_method, selector);
+ 	}
+ 	if (kIOReturnSuccess == ret) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		{
++			char sname[32];
++			if (sweet_iolog(sname, sizeof(sname))) {
++				IOLog("IOK %s: method %u begin in %u/%u\n", sname, selector,
++				    scalar_inputCnt, inband_inputCnt);
++			}
++		}
++#endif
+ 		ret = client->callExternalMethod( selector, &args );
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		{
++			char sname[32];
++			if (sweet_iolog(sname, sizeof(sname))) {
++				IOLog("IOK %s: method %u done 0x%x\n", sname, selector, ret);
++			}
++		}
++#endif
+ 	}
+ 
+ 	*scalar_outputCnt = args.scalarOutputCount;
+@@ -5194,7 +5211,24 @@ is_io_connect_async_method
+ 		ret = gIOUCFilterCallbacks->io_filter_applier(client, filterPolicy, io_filter_type_external_async_method, selector);
+ 	}
+ 	if (kIOReturnSuccess == ret) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		{
++			char sname[32];
++			if (sweet_iolog(sname, sizeof(sname))) {
++				IOLog("IOK %s: method %u begin in %u/%u\n", sname, selector,
++				    scalar_inputCnt, inband_inputCnt);
++			}
++		}
++#endif
+ 		ret = client->callExternalMethod( selector, &args );
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		{
++			char sname[32];
++			if (sweet_iolog(sname, sizeof(sname))) {
++				IOLog("IOK %s: method %u done 0x%x\n", sname, selector, ret);
++			}
++		}
++#endif
+ 	}
+ 
+ 	*scalar_outputCnt = args.scalarOutputCount;
