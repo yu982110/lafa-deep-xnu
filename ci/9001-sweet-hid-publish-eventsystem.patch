@@ -1,20 +1,16 @@
 --- a/iokit/Kernel/arm/hid/SweetHID.cpp
 +++ b/iokit/Kernel/arm/hid/SweetHID.cpp
-@@ -45,6 +45,38 @@
- #define super IOService
- OSDefineMetaClassAndStructors(IOHIDEventService, IOService);
+@@ -43,6 +43,33 @@
+ OSDefineMetaClassAndStructors(IOHIDEventServiceClient, OSObject);
  
+ #define super IOService
 +#if defined(SWEET)
 +/*
-+ * 9001-lafa: -[BKHIDSystem startHIDSystem] blocks until a service of class
-+ * IOHIDEventSystem appears.  The closed IOHIDFamily kext that normally
-+ * provides that class is not part of this kernel (only the open-source
-+ * IOHIDEventService part is), so on this board the wait never completes:
-+ * backboardd never reaches its display setup, and SpringBoard sits in
-+ * BKSDisplayServicesGetMainScreenInfo forever.
-+ *
-+ * Publish a minimal placeholder of that class so the waiter is released;
-+ * it needs no user client to answer this particular wait.
++ * 9001-lafa: -[BKHIDSystem startHIDSystem] waits for a service of class
++ * IOHIDEventSystem before backboardd starts the display side.  The closed
++ * IOHIDFamily kext that normally publishes it is not part of this kernel
++ * (only the open IOHIDEventService part is), so the wait never completes
++ * here.  Publish a minimal placeholder of that class to release the waiter.
 + */
 +class IOHIDEventSystem : public IOService {
 +	OSDeclareDefaultStructors(IOHIDEventSystem);
@@ -35,22 +31,22 @@
 +	return true;
 +}
 +#endif
-+
+ OSDefineMetaClassAndStructors(IOHIDEventService, IOService);
+ 
  bool
- IOHIDEventService::start(IOService *provider)
- {
---- a/iokit/KernelConfigTables.cpp
-+++ b/iokit/KernelConfigTables.cpp
-@@ -110,6 +110,11 @@
-     "     'IOMatchCategory' = SweetHIDTouch;"
-     "   },"
-     "   {"
-+    "     'IOClass'         = IOHIDEventSystem;"
-+    "     'IOProviderClass' = IOResources;"
-+    "     'IOMatchCategory' = IOHIDEventSystem;"
-+    "   },"
-+
-     "   {"
-     "     'IOClass'         = SweetBattery;"
-     "     'IOProviderClass' = IOResources;"
-     "     'IOMatchCategory' = SweetBattery;"
+@@ -427,7 +427,15 @@
+ 	setProperty("SurfaceWidth", (unsigned long long)(68 << 16), 32);	/* mm, 16.16 */
+ 	setProperty("SurfaceHeight", (unsigned long long)(151 << 16), 32);
+ 	gSweetTouch = this;
+ 	registerService();
++	/* Publish the IOHIDEventSystem placeholder as a child of this service. */
++	{
++		IOHIDEventSystem *events = new IOHIDEventSystem;
++		if (events != NULL && events->init()) {
++			events->attach(provider);
++			events->start(provider);
++		}
++	}
+ 	IOLog("SWEET HID: touch registered\n");
+ 	return true;
+ }
