@@ -1,6 +1,6 @@
 --- a/osfmk/ipc/mach_msg.c
 +++ b/osfmk/ipc/mach_msg.c
-@@ -106,10 +106,13 @@
+@@ -106,10 +106,12 @@
  #include <ipc/ipc_entry.h>
  #include <ipc/ipc_importance.h>
  #include <ipc/ipc_voucher.h>
@@ -8,21 +8,20 @@
  #include <machine/machine_routines.h>
 +#include <pexpert/pexpert.h>
 +#include <sys/proc.h>
-+
  #include <security/mac_mach_internal.h>
  
  #include <sys/kdebug.h>
  #include <sys/proc_ro.h>
  #include <sys/codesign.h>
-@@ -893,10 +896,36 @@
+@@ -893,10 +895,46 @@
  	ipc_space_t        space = current_space();
  	mach_msg_return_t  mr = MACH_MSG_SUCCESS;
  
  	assert(option64 & MACH64_RCV_MSG);
  
-+	/* 9004-lafa: on backboardd, bound a receive wait that asked for no
-+	 * timeout, so it continues even when the thing it waits for never
-+	 * replies.  Off unless boot-arg sweetmsgto=MS is given. */
++	/* 9004-lafa: for backboardd only, bound a receive wait that asked for no
++	 * timeout, so it continues when the thing it waits for never replies.
++	 * Off unless boot-arg sweetmsgto=MS is given. */
 +	{
 +		static int sweet_msgto_ms = -1;
 +		if (sweet_msgto_ms < 0) {
@@ -33,13 +32,23 @@
 +			sweet_msgto_ms = (int)v;
 +		}
 +		if (sweet_msgto_ms > 0 && !(option64 & MACH_RCV_TIMEOUT)) {
-+			char    pname[32];
-+			proc_t  p = current_proc();
++			char     pname[32];
++			proc_t   p = current_proc();
++			boolean_t isbbd = FALSE;
++			const char *a;
++			const char *b = "backboardd";
++
 +			pname[0] = 0;
-+			if (p != PROC_NULL) {
++			if (p != NULL) {
 +				proc_name(proc_pid(p), pname, sizeof(pname));
 +			}
-+			if (strcmp(pname, "backboardd") == 0) {
++			a = pname;
++			while (*a != 0 && *b != 0 && *a == *b) {
++				a++;
++				b++;
++			}
++			isbbd = (*a == 0 && *b == 0);
++			if (isbbd) {
 +				option64 |= MACH_RCV_TIMEOUT;
 +				msg_timeout = (mach_msg_timeout_t)sweet_msgto_ms;
 +			}
