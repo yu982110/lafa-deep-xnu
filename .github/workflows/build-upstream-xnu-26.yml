@@ -112,8 +112,19 @@ jobs:
           restore-keys: |
             ccache-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-
 
-      - name: Build
-        working-directory: dxb
+      - name: restore kernel object cache
+        id: objcache
+        uses: actions/cache/restore@v4
+        with:
+          path: dxb/build
+          key: obj-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-${{ hashFiles('upstream/**', 'ci/**', '.github/workflows/build-upstream-xnu-26.yml') }}
+
+      - name: prime object cache timestamps
+        if: steps.objcache.outputs.cache-hit == 'true'
+        run: |
+          find dxb/build \( -name '*.o' -o -name '*.cpo' -o -name '*.filelist' -o -name '*.exp' \) -exec touch {} + 2>/dev/null || true
+
+      - name: Build        working-directory: dxb
         env:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
         run: bash build.sh
@@ -159,8 +170,14 @@ jobs:
           path: ~/.ccache
           key: ccache-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-${{ hashFiles('ci/**', 'upstream/**', '.github/workflows/build-upstream-xnu.yml') }}
 
-      - name: Package objects for local relinks
+      - name: save kernel object cache
         if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: dxb/build
+          key: obj-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-${{ hashFiles('upstream/**', 'ci/**', '.github/workflows/build-upstream-xnu-26.yml') }}
+
+      - name: Package objects for local relinks        if: always()
         run: |
           O=dxb/build/xnu.obj
           mkdir -p linklibs
