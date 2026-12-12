@@ -103,7 +103,6 @@ jobs:
           cp ci/9995-hakios-reset-reason.patch dxb/patches/9995-hakios-reset-reason.patch
           cp ci/9993-hakios-pmicwd.patch dxb/patches/9993-hakios-pmicwd.patch
           cp ci/9001-sweet-hid-publish-eventsystem.patch dxb/patches/9001-sweet-hid-publish-eventsystem.patch
-          cp ci/9003-sweet-hid-uc-trace.patch dxb/patches/9003-sweet-hid-uc-trace.patch
           cp ci/9004-sweet-mach-msg-timeout.patch dxb/patches/9004-sweet-mach-msg-timeout.patch
           cp ci/lafa-hid/*.patch dxb/patches/ 2>/dev/null || true
           ls dxb/patches | head -3
