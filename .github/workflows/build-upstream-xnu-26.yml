@@ -17,11 +17,11 @@ on:
         default: "true"
       runner:
         description: macOS runner label (macos-26 = upstream fast host)
-        default: "macos-15"
+        default: "macos-26"
 
 concurrency:
-  group: upstream-xnu-${{ github.ref }}
-  cancel-in-progress: true
+  group: upstream-xnu26-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   DXB_REPO: https://github.com/blacktop/darwin-xnu-build
