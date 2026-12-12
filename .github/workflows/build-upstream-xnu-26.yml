@@ -39,13 +39,13 @@ jobs:
 
       - name: use preinstalled Xcode (macos-26 ships Xcode 26)
         run: |
-          for d in /Applications/Xcode*.app; do [ "$d" = "$(dirname "$(xcode-select -p)")/.." ] || sudo rm -rf "$d"; done || true
-          XC=$(ls -d /Applications/Xcode*.app | sort -V | head -1)
-          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
-          sudo xcode-select -s "$XC"
+          CUR=$(xcode-select -p)
+          APP=${CUR%/Contents/Developer}
+          echo "using $APP"
+          echo "DEVELOPER_DIR=$APP/Contents/Developer" >> "$GITHUB_ENV"
           xcodebuild -version
-          xcrun --find iig
-
+          xcrun --find iig || true
+          xcrun --sdk macosx --show-sdk-path
       - name: Deps
         run: |
           brew install jq gum bash cmake ninja || true
