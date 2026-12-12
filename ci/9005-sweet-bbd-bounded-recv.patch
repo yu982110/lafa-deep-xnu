@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7511,8 +7511,12 @@
+@@ -7639,8 +7639,12 @@
  				goto done;
  			}
  			/* SWEET runs every iOS binary this way: one short line per exec. */
@@ -30,7 +30,7 @@
   *  Returns:
   *      All of mach_msg_receive error codes.
   */
-+/* 9004-lafa: the task whose receive waits are bounded (set at exec). */
++/* 9004-lafa: task whose receive waits are bounded (set when it is exec'd). */
 +task_t sweet_bbd_task = TASK_NULL;
 +
 +void
@@ -43,7 +43,7 @@
  mach_msg_trap_receive(
  	/* shared args between send and receive */
  	mach_vm_address_t   msg_addr,
-@@ -893,8 +903,29 @@
+@@ -893,8 +903,34 @@
  	ipc_space_t        space = current_space();
  	mach_msg_return_t  mr = MACH_MSG_SUCCESS;
  
@@ -51,9 +51,10 @@
 +
 +	/* 9004-lafa: for the process exec'd as backboardd, bound a receive
 +	 * wait that asked for no timeout, so it keeps going when the reply
-+	 * never comes.  Off unless boot-arg sweetmsgto=MS is given. */
++	 * never arrives.  Off unless boot-arg sweetmsgto=MS is given. */
 +	{
 +		static int sweet_msgto_ms = -1;
++		static int sweet_msg_logged = 0;
 +		if (sweet_msgto_ms < 0) {
 +			unsigned int v = 0;
 +			if (!PE_parse_boot_argn("sweetmsgto", &v, sizeof(v))) {
@@ -63,10 +64,14 @@
 +		}
 +		if (sweet_msgto_ms > 0 &&
 +		    !(option64 & MACH_RCV_TIMEOUT) &&
-+		    current_task() == sweet_bbd_task &&
-+		    sweet_bbd_task != TASK_NULL) {
++		    sweet_bbd_task != TASK_NULL &&
++		    current_task() == sweet_bbd_task) {
 +			option64 |= MACH_RCV_TIMEOUT;
 +			msg_timeout = (mach_msg_timeout_t)sweet_msgto_ms;
++			if (!sweet_msg_logged) {
++				sweet_msg_logged = 1;
++				printf("SWEET MSG: backboardd receive bounded to %d ms\n", sweet_msgto_ms);
++			}
 +		}
 +	}
  
