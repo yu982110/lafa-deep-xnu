@@ -1,0 +1,29 @@
+name: build-userland
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'runner label'
+        default: 'macos-26'
+        required: false
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile stubs with Xcode iPhoneOS SDK
+        run: |
+          set -eux
+          xcrun --sdk iphoneos --show-sdk-path
+          mkdir -p out
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -O2 -Wall \
+            -o out/pandora_fairplayd ci/userland/pandora_fairplayd.c
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -O2 -Wall \
+            -framework CoreFoundation \
+            -o out/pandora_sink ci/userland/pandora_sink.c
+          ls -l out
+          file out/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: userland-stubs
+          path: out/*
