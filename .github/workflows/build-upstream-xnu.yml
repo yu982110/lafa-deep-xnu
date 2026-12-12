@@ -29,7 +29,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -119,8 +119,30 @@ jobs:
           xcodebuild -version
           xcrun --find iig
 
-      - name: Build
-        working-directory: dxb
+      - name: ccache
+        run: |
+          brew install ccache || true
+          mkdir -p "$RUNNER_TEMP/ccshim"
+          for c in clang clang++ cc c++; do
+            printf '#!/bin/sh\nexec ccache /usr/bin/%s "$@"\n' "$c" > "$RUNNER_TEMP/ccshim/$c"
+            chmod +x "$RUNNER_TEMP/ccshim/$c"
+          done
+          echo "$RUNNER_TEMP/ccshim" >> "$GITHUB_PATH"
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_NOHASHDIR=1" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          ccache --version | head -1
+
+      - name: restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-${{ hashFiles('ci/**', 'upstream/**', '.github/workflows/build-upstream-xnu.yml') }}
+          restore-keys: |
+            ccache-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-
+
+      - name: Build        working-directory: dxb
         env:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
         run: bash build.sh
@@ -159,8 +181,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Package objects for local relinks
+      - name: save ccache
         if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-${{ hashFiles('ci/**', 'upstream/**', '.github/workflows/build-upstream-xnu.yml') }}
+
+      - name: Package objects for local relinks        if: always()
         run: |
           O=dxb/build/xnu.obj
           mkdir -p linklibs
