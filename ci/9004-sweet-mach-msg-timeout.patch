@@ -1,0 +1,43 @@
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -106,10 +106,11 @@
+ #include <ipc/ipc_entry.h>
+ #include <ipc/ipc_importance.h>
+ #include <ipc/ipc_voucher.h>
+ 
+ #include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
+ #include <security/mac_mach_internal.h>
+ 
+ #include <sys/kdebug.h>
+ #include <sys/proc_ro.h>
+ #include <sys/codesign.h>
+@@ -893,10 +894,28 @@
+ 	ipc_space_t        space = current_space();
+ 	mach_msg_return_t  mr = MACH_MSG_SUCCESS;
+ 
+ 	assert(option64 & MACH64_RCV_MSG);
+ 
++	/* 9004-lafa: optionally bound every user receive wait that asked for no
++	 * timeout, so a client waiting for a reply that never comes continues
++	 * instead of hanging forever.  Off unless boot-arg sweetmsgto=MS. */
++	{
++		static int sweet_msgto_ms = -1;
++		if (sweet_msgto_ms < 0) {
++			unsigned int v = 0;
++			if (!PE_parse_boot_argn("sweetmsgto", &v, sizeof(v))) {
++				v = 0;
++			}
++			sweet_msgto_ms = (int)v;
++		}
++		if (sweet_msgto_ms > 0 && !(option64 & MACH_RCV_TIMEOUT)) {
++			option64 |= MACH_RCV_TIMEOUT;
++			msg_timeout = (mach_msg_timeout_t)sweet_msgto_ms;
++		}
++	}
++
+ 	mr = ipc_mqueue_copyin(space, rcv_name, &object);
+ 	if (mr != MACH_MSG_SUCCESS) {
+ 		return mr;
+ 	}
+ 	/* hold ref for object */
