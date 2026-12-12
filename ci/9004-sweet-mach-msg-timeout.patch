@@ -28,18 +28,19 @@
  mach_msg_trap_receive(
  	/* shared args between send and receive */
  	mach_vm_address_t   msg_addr,
-@@ -893,8 +903,36 @@
+@@ -893,8 +903,47 @@
  	ipc_space_t        space = current_space();
  	mach_msg_return_t  mr = MACH_MSG_SUCCESS;
  
  	assert(option64 & MACH64_RCV_MSG);
 +
-+	/* 9004-lafa: for the process exec'd as backboardd, bound a receive
-+	 * wait that asked for no timeout, so it keeps going when the reply
-+	 * never arrives.  Off unless boot-arg sweetmsgto=MS is given. */
++	/* 9004-lafa: for the process exec'd as backboardd, bound receive
++	 * waits: a missing timeout gets one, and an absurdly long one is
++	 * clamped.  Off unless boot-arg sweetmsgto=MS is given. */
 +	{
 +		static int sweet_msgto_ms = -1;
 +		static unsigned int sweet_msg_hits = 0;
++		static unsigned int sweet_msg_tmo_logs = 0;
 +		if (sweet_msgto_ms < 0) {
 +			unsigned int v = 0;
 +			if (!PE_parse_boot_argn("sweetmsgto", &v, sizeof(v))) {
@@ -48,16 +49,26 @@
 +			sweet_msgto_ms = (int)v;
 +		}
 +		if (sweet_msgto_ms > 0 &&
-+		    !(option64 & MACH_RCV_TIMEOUT) &&
 +		    sweet_bbd_task != TASK_NULL &&
 +		    current_task() == sweet_bbd_task) {
-+			option64 |= MACH_RCV_TIMEOUT;
-+			msg_timeout = (mach_msg_timeout_t)sweet_msgto_ms;
-+			sweet_msg_hits++;
-+			if (sweet_msg_hits <= 40) {
-+				printf("SWEET MSG: bound hit %u tid %llu rcv %u\n",
-+				    sweet_msg_hits, (unsigned long long)current_thread()->thread_id,
-+				    (unsigned int)rcv_name);
++			if (!(option64 & MACH_RCV_TIMEOUT)) {
++				option64 |= MACH_RCV_TIMEOUT;
++				msg_timeout = (mach_msg_timeout_t)sweet_msgto_ms;
++				sweet_msg_hits++;
++				if (sweet_msg_hits <= 40 || (sweet_msg_hits % 200) == 0) {
++					printf("SWEET MSG: bound hit %u tid %llu rcv %u\n",
++					    sweet_msg_hits, (unsigned long long)current_thread()->thread_id,
++					    (unsigned int)rcv_name);
++				}
++			} else if (msg_timeout > 60000) {
++				if (sweet_msg_tmo_logs < 20) {
++					sweet_msg_tmo_logs++;
++					printf("SWEET MSG: clamp long tmo %u -> %d tid %llu rcv %u\n",
++					    (unsigned int)msg_timeout, sweet_msgto_ms,
++					    (unsigned long long)current_thread()->thread_id,
++					    (unsigned int)rcv_name);
++				}
++				msg_timeout = (mach_msg_timeout_t)sweet_msgto_ms;
 +			}
 +		}
 +	}
