@@ -1,0 +1,169 @@
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+index 5687b64..d2e403a 100755
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -2313,6 +2313,14 @@ is_io_object_get_class(
+ 	io_object_t object,
+ 	io_name_t className )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_object_get_class");
++		}
++	}
++#endif
+ 	const OSMetaClass* my_obj = NULL;
+ 
+ 	if (!object) {
+@@ -2453,6 +2461,14 @@ is_io_object_get_retain_count(
+ 	io_object_t object,
+ 	uint32_t *retainCount )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_object_get_retain_count");
++		}
++	}
++#endif
+ 	if (!object) {
+ 		return kIOReturnBadArgument;
+ 	}
+@@ -2467,6 +2483,14 @@ is_io_iterator_next(
+ 	io_object_t iterator,
+ 	io_object_t *object )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_iterator_next");
++		}
++	}
++#endif
+ 	IOReturn    ret;
+ 	OSObject *  obj;
+ 	OSIterator * iter;
+@@ -2498,6 +2522,14 @@ kern_return_t
+ is_io_iterator_reset(
+ 	io_object_t iterator )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_iterator_reset");
++		}
++	}
++#endif
+ 	CHECK( OSIterator, iterator, iter );
+ 
+ 	iter->reset();
+@@ -3459,6 +3491,14 @@ is_io_registry_entry_in_plane(
+ 	io_name_t plane,
+ 	boolean_t *inPlane )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_registry_entry_in_plane");
++		}
++	}
++#endif
+ 	CHECK( IORegistryEntry, registry_entry, entry );
+ 
+ 	*inPlane = entry->inPlane( IORegistryEntry::getPlane( plane ));
+@@ -3474,6 +3514,14 @@ is_io_registry_entry_get_path(
+ 	io_name_t plane,
+ 	io_string_t path )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_registry_entry_get_path");
++		}
++	}
++#endif
+ 	int         length;
+ 	CHECK( IORegistryEntry, registry_entry, entry );
+ 
+@@ -3532,6 +3580,14 @@ is_io_registry_entry_get_name(
+ 	io_object_t registry_entry,
+ 	io_name_t name )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_registry_entry_get_name");
++		}
++	}
++#endif
+ 	CHECK( IORegistryEntry, registry_entry, entry );
+ 
+ 	strncpy( name, entry->getName(), sizeof(io_name_t));
+@@ -3713,6 +3769,14 @@ is_io_registry_entry_get_property(
+ 	io_buf_ptr_t *properties,
+ 	mach_msg_type_number_t *propertiesCnt )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_registry_entry_get_property");
++		}
++	}
++#endif
+ 	kern_return_t       err;
+ 	unsigned int        len;
+ 	OSObject *          obj;
+@@ -3805,6 +3869,14 @@ is_io_registry_entry_get_properties(
+ 	io_buf_ptr_t *properties,
+ 	mach_msg_type_number_t *propertiesCnt )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_registry_entry_get_properties");
++		}
++	}
++#endif
+ 	return kIOReturnUnsupported;
+ }
+ 
+@@ -4174,6 +4246,14 @@ is_io_registry_entry_get_child_iterator(
+ 	io_name_t plane,
+ 	io_object_t *iterator )
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_registry_entry_get_child_iterator");
++		}
++	}
++#endif
+ 	CHECK( IORegistryEntry, registry_entry, entry );
+ 
+ 	*iterator = IOUserIterator::withIterator(entry->getChildIterator(
+@@ -4197,6 +4277,14 @@ is_io_registry_entry_get_parent_iterator(
+ 	io_name_t plane,
+ 	io_object_t *iterator)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		char sname[32];
++		if (sweet_iolog(sname, sizeof(sname))) {
++			IOLog("IOK %s: enter %s\n", sname, "is_io_registry_entry_get_parent_iterator");
++		}
++	}
++#endif
+ 	CHECK( IORegistryEntry, registry_entry, entry );
+ 
+ 	*iterator = IOUserIterator::withIterator(entry->getParentIterator(
