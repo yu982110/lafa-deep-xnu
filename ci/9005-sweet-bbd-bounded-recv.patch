@@ -1,0 +1,75 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7511,8 +7511,12 @@
+ 				goto done;
+ 			}
+ 			/* SWEET runs every iOS binary this way: one short line per exec. */
+ 			printf("exec %s\n", p->p_name);
++			if (strcmp(p->p_name, "backboardd") == 0) {
++				extern void sweet_msg_note_bbd(task_t);
++				sweet_msg_note_bbd(current_task());
++			}
+ #else
+ 			printf("Allowing spawn of iOS binary %s since it has "
+ 			    "com.apple.private.security.no-sandbox entitlement or unentitled_ios_sim_launch "
+ 			    "boot-arg set to true\n", p->p_name);
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -107,8 +107,9 @@
+ #include <ipc/ipc_importance.h>
+ #include <ipc/ipc_voucher.h>
+ 
+ #include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
+ #include <security/mac_mach_internal.h>
+ 
+ #include <sys/kdebug.h>
+ #include <sys/proc_ro.h>
+@@ -873,8 +874,17 @@
+  *      max_{msg, aux}_rcv_size are already validated.
+  *  Returns:
+  *      All of mach_msg_receive error codes.
+  */
++/* 9004-lafa: the task whose receive waits are bounded (set at exec). */
++task_t sweet_bbd_task = TASK_NULL;
++
++void
++sweet_msg_note_bbd(task_t t)
++{
++	sweet_bbd_task = t;
++}
++
+ static mach_msg_return_t
+ mach_msg_trap_receive(
+ 	/* shared args between send and receive */
+ 	mach_vm_address_t   msg_addr,
+@@ -893,8 +903,29 @@
+ 	ipc_space_t        space = current_space();
+ 	mach_msg_return_t  mr = MACH_MSG_SUCCESS;
+ 
+ 	assert(option64 & MACH64_RCV_MSG);
++
++	/* 9004-lafa: for the process exec'd as backboardd, bound a receive
++	 * wait that asked for no timeout, so it keeps going when the reply
++	 * never comes.  Off unless boot-arg sweetmsgto=MS is given. */
++	{
++		static int sweet_msgto_ms = -1;
++		if (sweet_msgto_ms < 0) {
++			unsigned int v = 0;
++			if (!PE_parse_boot_argn("sweetmsgto", &v, sizeof(v))) {
++				v = 0;
++			}
++			sweet_msgto_ms = (int)v;
++		}
++		if (sweet_msgto_ms > 0 &&
++		    !(option64 & MACH_RCV_TIMEOUT) &&
++		    current_task() == sweet_bbd_task &&
++		    sweet_bbd_task != TASK_NULL) {
++			option64 |= MACH_RCV_TIMEOUT;
++			msg_timeout = (mach_msg_timeout_t)sweet_msgto_ms;
++		}
++	}
+ 
+ 	mr = ipc_mqueue_copyin(space, rcv_name, &object);
+ 	if (mr != MACH_MSG_SUCCESS) {
+ 		return mr;
