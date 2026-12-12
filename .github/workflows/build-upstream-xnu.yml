@@ -15,6 +15,9 @@ on:
       keep_going:
         description: make -k (collect all compile errors in one run)
         default: "true"
+      runner:
+        description: macOS runner label (macos-26 = upstream fast host)
+        default: "macos-15"
 
 concurrency:
   group: upstream-xnu-${{ github.ref }}
@@ -142,7 +145,8 @@ jobs:
           restore-keys: |
             ccache-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-
 
-      - name: Build        working-directory: dxb
+      - name: Build
+        working-directory: dxb
         env:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
         run: bash build.sh
@@ -188,7 +192,8 @@ jobs:
           path: ~/.ccache
           key: ccache-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-${{ hashFiles('ci/**', 'upstream/**', '.github/workflows/build-upstream-xnu.yml') }}
 
-      - name: Package objects for local relinks        if: always()
+      - name: Package objects for local relinks
+        if: always()
         run: |
           O=dxb/build/xnu.obj
           mkdir -p linklibs
