@@ -1,0 +1,36 @@
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -6525,7 +6525,33 @@
+ {
+ 	IOReturn    err;
+ 	IOService * object;
+ 	IOByteCount structureOutputSize;
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		static uint32_t sweet_uc_logs;
++		char            name[32];
++		proc_t          curproc = current_proc();
++		IOService *     provider = getProvider();
++		const char *    ucname;
++		const char *    pvname = "?";
++
++		name[0] = 0;
++		if (curproc != NULL) {
++			proc_name(proc_pid(curproc), name, sizeof(name));
++		}
++		ucname = getMetaClass() ? getMetaClass()->getClassName() : "?";
++		if (provider && provider->getMetaClass()) {
++			pvname = provider->getMetaClass()->getClassName();
++		}
++		if (sweet_uc_logs < 800) {
++			sweet_uc_logs++;
++			IOLog("SWEET UC: %s %s/%s sel %u in %u/%u out %u/%u\n",
++			    name[0] ? name : "?", ucname, pvname, selector,
++			    (unsigned)args->scalarInputCount, (unsigned)args->structureInputSize,
++			    (unsigned)args->scalarOutputCount, (unsigned)args->structureOutputSize);
++		}
++	}
++#endif
+ 
+ 	if (dispatch) {
+ 		uint32_t count;
