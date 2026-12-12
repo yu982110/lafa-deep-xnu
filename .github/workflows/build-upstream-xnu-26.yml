@@ -71,6 +71,7 @@ jobs:
           cp ci/lafa-hid/*.patch dxb/patches/ 2>/dev/null || true
           cp ci/0333-iokitcpp-kernel-content.patch dxb/patches/0333-iokitcpp-kernel-content.patch
           cp ci/9001-sweet-hid-publish-eventsystem.patch dxb/patches/9001-sweet-hid-publish-eventsystem.patch
+          cp ci/9002-sweet-userclient-trace.patch dxb/patches/9002-sweet-userclient-trace.patch
           ls dxb/patches | head -3
           cp /tmp/xnu/patches/*.sh dxb/patches/ 2>/dev/null || true
           sed -i '' 's/\[\[ "${MACHINE_CONFIG:-}" == SWEET \]\]/[[ "${MACHINE_CONFIG:-}" =~ ^(SWEET|FUXI|PANDORA)$ ]]/' dxb/patches/*.sh || true
