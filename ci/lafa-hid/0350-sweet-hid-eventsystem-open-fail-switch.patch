@@ -1,0 +1,23 @@
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index c191783..f66448d 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -87,6 +87,18 @@ IOHIDEventSystemUserClient::initWithTask(task_t owningTask, void *securityID, UI
+ 	if (!IOUserClient::initWithTask(owningTask, securityID, type)) {
+ 		return false;
+ 	}
++#if defined(SWEET)
++	/*
++	 * 0350: with sweethid_sysfail=1 the open fails on purpose.  The HID session
++	 * schedule in IOKit then has no session to wait for; see the patch header.
++	 */
++	int sysfail = 0;
++	(void)PE_parse_boot_argn("sweethid_sysfail", &sysfail, sizeof(sysfail));
++	if (sysfail) {
++		IOLog("SWEET HID: refusing IOHIDEventSystem open (sweethid_sysfail)\n");
++		return false;
++	}
++#endif
+ 	IOLog("SWEET HID: IOHIDEventSystem open by task %p type %#x\n", owningTask, type);
+ 	return true;
+ }
