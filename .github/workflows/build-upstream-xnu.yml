@@ -181,6 +181,13 @@ jobs:
           python3 /tmp/tools/mkprelink.py "$NATIVE" /tmp/kernelcache.macho out/kernel.prelinked
           ls -la out/
           cp out/kernel.prelinked.json out/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-xnu-prelinked
+          path: out/kernel.prelinked
+          if-no-files-found: ignore
+
       - name: Collect
         if: always()
         run: |
