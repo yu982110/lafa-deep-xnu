@@ -1,0 +1,28 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7564,8 +7564,25 @@
+ 	 */
+ 	proc_lock(p);
+ 	proc_csflags_update(p, imgp->ip_csflags);
+ 	proc_unlock(p);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	/* 9006-lafa: let dyld honour DYLD_INSERT_LIBRARIES for the programs we
++	 * inject into, without touching the prelinked original AMFI: clear the
++	 * hardening flags dyld looks at for platform binaries. */
++	if (imgp->ip_name != NULL) {
++		const char *nm = imgp->ip_name;
++		if (strcmp(nm, "backboardd") == 0 ||
++		    strcmp(nm, "SpringBoard") == 0 ||
++		    strncmp(nm, "containermanagerd", 17) == 0) {
++			proc_lock(p);
++			proc_csflags_update(p, proc_getcsflags(p) &
++			    ~(CS_HARD | CS_RESTRICT | CS_ENFORCEMENT | CS_PLATFORM_BINARY));
++			proc_unlock(p);
++			printf("SWEET CSFLAGS: relaxed %s\n", nm);
++		}
++	}
++#endif
+ 
+ 	/* Set the switch_protect flag on the map */
+ 	if (proc_getcsflags(p) & (CS_HARD | CS_KILL)) {
+ 		vm_map_switch_protect(get_task_map(proc_task(p)), TRUE);
