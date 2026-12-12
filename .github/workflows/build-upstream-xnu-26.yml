@@ -124,7 +124,8 @@ jobs:
         run: |
           find dxb/build \( -name '*.o' -o -name '*.cpo' -o -name '*.filelist' -o -name '*.exp' \) -exec touch {} + 2>/dev/null || true
 
-      - name: Build        working-directory: dxb
+      - name: Build
+        working-directory: dxb
         env:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
         run: bash build.sh
@@ -177,7 +178,8 @@ jobs:
           path: dxb/build
           key: obj-${{ env.MACOS_VERSION }}-${{ env.KERNEL_CONFIG }}-${{ env.MACHINE_CONFIG }}-${{ hashFiles('upstream/**', 'ci/**', '.github/workflows/build-upstream-xnu-26.yml') }}
 
-      - name: Package objects for local relinks        if: always()
+      - name: Package objects for local relinks
+        if: always()
         run: |
           O=dxb/build/xnu.obj
           mkdir -p linklibs
