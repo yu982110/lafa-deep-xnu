@@ -1,0 +1,56 @@
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -45,6 +45,38 @@
+ #define super IOService
+ OSDefineMetaClassAndStructors(IOHIDEventService, IOService);
+ 
++#if defined(SWEET)
++/*
++ * 9001-lafa: -[BKHIDSystem startHIDSystem] blocks until a service of class
++ * IOHIDEventSystem appears.  The closed IOHIDFamily kext that normally
++ * provides that class is not part of this kernel (only the open-source
++ * IOHIDEventService part is), so on this board the wait never completes:
++ * backboardd never reaches its display setup, and SpringBoard sits in
++ * BKSDisplayServicesGetMainScreenInfo forever.
++ *
++ * Publish a minimal placeholder of that class so the waiter is released;
++ * it needs no user client to answer this particular wait.
++ */
++class IOHIDEventSystem : public IOService {
++	OSDeclareDefaultStructors(IOHIDEventSystem);
++public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(IOHIDEventSystem, IOService);
++
++bool
++IOHIDEventSystem::start(IOService *provider)
++{
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	registerService();
++	IOLog("SWEET HID: IOHIDEventSystem published (lafa)\n");
++	return true;
++}
++#endif
++
+ bool
+ IOHIDEventService::start(IOService *provider)
+ {
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -110,6 +110,11 @@
+     "     'IOMatchCategory' = SweetHIDTouch;"
+     "   },"
+     "   {"
++    "     'IOClass'         = IOHIDEventSystem;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = IOHIDEventSystem;"
++    "   },"
++
+     "   {"
+     "     'IOClass'         = SweetBattery;"
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = SweetBattery;"
