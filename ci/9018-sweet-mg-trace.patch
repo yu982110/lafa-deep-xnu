@@ -1,0 +1,151 @@
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+index d6ee4af..a8405d3 100755
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -860,6 +860,126 @@ sweet_owner_trace(ipc_kmsg_t kmsg)
+ }
+ #endif
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * SWEET 9018: trace one named process (boot-arg sweettrace=NAME, default
++ * MobileGestaltHelper): every mach message it sends together with the target
++ * port's owning pid and process name, and every reply port it then waits on.
++ * proc_selfname/proc_name are the helpers the IOKit trace already uses.
++ */
++extern void proc_selfname(char *name, int size);
++extern int proc_name(int pid, char *name, int size);
++
++static char sweet_trc_name[64];
++static int sweet_trc_parsed;
++static uint32_t sweet_trc_lines;
++
++#define SWEET_TRC_TBL 128
++static struct sweet_trc_pending {
++	void            *reply;
++	int              owner;
++	uint32_t         id;
++	uint32_t         bits;
++} sweet_trc_tbl[SWEET_TRC_TBL];
++static uint32_t sweet_trc_n;
++
++static bool
++sweet_trc_self(void)
++{
++	char self[32];
++
++	if (!sweet_trc_parsed) {
++		if (!PE_parse_boot_argn("sweettrace", sweet_trc_name, sizeof(sweet_trc_name))) {
++			strlcpy(sweet_trc_name, "MobileGestaltHelper", sizeof(sweet_trc_name));
++		}
++		sweet_trc_parsed = 1;
++	}
++	if (sweet_trc_lines >= 300) {
++		return false;
++	}
++	proc_selfname(self, sizeof(self));
++	return strcmp(self, sweet_trc_name) == 0;
++}
++
++static int
++sweet_trc_owner(ipc_port_t port, char *name, int len)
++{
++	int opid = -1;
++	uintptr_t p;
++
++	name[0] = 0;
++	p = (uintptr_t)port;
++	if (p < 0xffff000000000000ULL) {
++		return -1;
++	}
++	p = (uintptr_t)port->ip_receiver;
++	if (p < 0xffff000000000000ULL) {
++		return -1;
++	}
++	p = (uintptr_t)((ipc_space_t)p)->is_task;
++	if (p >= 0xffff000000000000ULL) {
++		opid = task_pid((task_t)p);
++		if (opid > 0) {
++			proc_name(opid, name, len);
++		}
++	}
++	return opid;
++}
++
++static void
++sweet_trc_send(ipc_kmsg_t kmsg)
++{
++	mach_msg_header_t *h = ikm_header(kmsg);
++	ipc_port_t port;
++	char oname[32];
++	int opid;
++
++	if (h == NULL || !sweet_trc_self()) {
++		return;
++	}
++	port = (ipc_port_t)h->msgh_remote_port;
++	opid = sweet_trc_owner(port, oname, sizeof(oname));
++	sweet_trc_lines++;
++	if (sweet_trc_n < SWEET_TRC_TBL) {
++		sweet_trc_tbl[sweet_trc_n].reply = (void *)h->msgh_local_port;
++		sweet_trc_tbl[sweet_trc_n].owner = opid;
++		sweet_trc_tbl[sweet_trc_n].id = h->msgh_id;
++		sweet_trc_tbl[sweet_trc_n].bits = h->msgh_bits;
++		sweet_trc_n++;
++	}
++	printf("SWEET TRC TX id %u bits %x size %u to %p owner %d(%s) reply %p
++",
++	    h->msgh_id, h->msgh_bits, h->msgh_size, (void *)port, opid, oname,
++	    (void *)h->msgh_local_port);
++}
++
++static void
++sweet_trc_rcv(ipc_object_t object)
++{
++	uint32_t i;
++
++	if (!sweet_trc_self()) {
++		return;
++	}
++	for (i = sweet_trc_n; i > 0; i--) {
++		struct sweet_trc_pending *e = &sweet_trc_tbl[i - 1];
++		if (e->reply == (void *)object) {
++			char oname[32];
++			int opid = e->owner;
++			oname[0] = 0;
++			if (opid > 0) {
++				proc_name(opid, oname, sizeof(oname));
++			}
++			sweet_trc_lines++;
++			printf("SWEET TRC WAIT port %p id %u owner %d(%s) bits %x
++",
++			    (void *)object, e->id, opid, oname, e->bits);
++			return;
++		}
++	}
++}
++#endif
++
+ static mach_msg_return_t
+ mach_msg_trap_send(
+ 	/* shared args between send and receive */
+@@ -948,6 +1068,9 @@ mach_msg_trap_send(
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_owner_trace(kmsg);
++#endif
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_trc_send(kmsg);
+ #endif
+ 	mr = ipc_kmsg_send(kmsg, option64, msg_timeout);
+ 
+@@ -1090,6 +1213,9 @@ mach_msg_trap_receive(
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	sweet_rcv_trace(object, sync_send);
++#endif
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_trc_rcv(object);
+ #endif
+ 	ipc_mqueue_receive(io_waitq(object),
+ 	    option64, max_msg_rcv_size,
