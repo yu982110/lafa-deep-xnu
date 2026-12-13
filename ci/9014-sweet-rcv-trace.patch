@@ -1,0 +1,44 @@
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+index bf708af..03072cd 100755
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -939,6 +939,29 @@ sweet_msg_note_bbd(task_t t)
+ 	sweet_bbd_task = t;
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * SWEET receive trace: for pid 26 (SpringBoard), print the port object it is
++ * about to block receiving on and the special reply port name of a combined
++ * send+receive trap. The object pointer matches the "reply" pointer printed by
++ * the send trace, so it links the wait back to the request and its target.
++ */
++static uint32_t sweet_rcv_lines;
++
++static void
++sweet_rcv_trace(ipc_object_t object, mach_port_name_t sync_send)
++{
++	if (sweet_rcv_lines >= 40) {
++		return;
++	}
++	if (task_pid(current_task()) != 26) {
++		return;
++	}
++	sweet_rcv_lines++;
++	printf("SWEET RCV port %p sync_send %u\n", (void *)object, sync_send);
++}
++#endif
++
+ static mach_msg_return_t
+ mach_msg_trap_receive(
+ 	/* shared args between send and receive */
+@@ -1017,6 +1040,9 @@ mach_msg_trap_receive(
+ 	self->ith_receiver_name = MACH_PORT_NULL;
+ 	self->ith_knote = ITH_KNOTE_NULL;
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_rcv_trace(object, sync_send);
++#endif
+ 	ipc_mqueue_receive(io_waitq(object),
+ 	    option64, max_msg_rcv_size,
+ 	    max_aux_rcv_size, msg_timeout,
