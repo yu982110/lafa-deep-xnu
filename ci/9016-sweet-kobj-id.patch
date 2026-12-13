@@ -1,17 +1,20 @@
 diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
-index 8583c93..85e5bfa 100755
+index 8583c93..e362bd8 100755
 --- a/osfmk/ipc/mach_msg.c
 +++ b/osfmk/ipc/mach_msg.c
-@@ -847,6 +847,13 @@ sweet_owner_trace(ipc_kmsg_t kmsg)
+@@ -847,6 +847,16 @@ sweet_owner_trace(ipc_kmsg_t kmsg)
  	sweet_tbl_add((void *)h->msgh_local_port, opid, h->msgh_id);
  	printf("SWEET OWNER id %u to %p ownerpid %d reply %p\n",
  	    h->msgh_id, (void *)port, opid, (void *)h->msgh_local_port);
 +	if (h->msgh_id == 3218 || h->msgh_id == 3240 || h->msgh_id == 3405 ||
 +	    h->msgh_id == 206) {
-+		ipc_kobject_t kobj = port->ip_kobject;
-+		printf("SWEET KOBJ id %u port %p kobj %p self %p is_self %d\n",
-+		    h->msgh_id, (void *)port, (void *)kobj,
-+		    (void *)current_task(), (kobj == (ipc_kobject_t)current_task()));
++		task_t self = current_task();
++		printf("SWEET KOBJ id %u port %p kobj %lx selfports %p %p %p is0 %d is1 %d\n",
++		    h->msgh_id, (void *)port, (unsigned long)port->ip_kobject,
++		    (void *)self->itk_task_ports[0],
++		    (void *)self->itk_task_ports[1],
++		    (void *)self->itk_task_ports[2],
++		    port == self->itk_task_ports[0], port == self->itk_task_ports[1]);
 +	}
  }
  #endif
