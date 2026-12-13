@@ -1,0 +1,103 @@
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+index ea64791..d2c5655 100755
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -766,6 +766,88 @@ mach_msg_copyin_user_header(
+  *  Returns:
+  *      All of mach_msg_send error codes.
+  */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * SWEET TX trace: for the process whose pid is 26 (SpringBoard on this setup),
++ * print every mach message sent (id, bits, size), the printable bytes just past
++ * the header, and the text of any out-of-line descriptors. The bootstrap
++ * look-up carries the service name out of line, so this names the service the
++ * client is about to use. Safe: only the message header and the (kernel-copied)
++ * descriptor payload are read; no task or space is dereferenced.
++ */
++static uint32_t sweet_tx_lines;
++
++static void
++sweet_tx_dump(const char *tag, const void *addr, unsigned int len)
++{
++	char text[65];
++	unsigned int i;
++	const unsigned char *p = (const unsigned char *)addr;
++
++	if (addr == NULL || len == 0) {
++		return;
++	}
++	if (len > 64) {
++		len = 64;
++	}
++	for (i = 0; i < len; i++) {
++		text[i] = (p[i] >= 32 && p[i] < 127) ? (char)p[i] : '.';
++	}
++	text[len] = 0;
++	printf("SWEET TXT %s %s\n", tag, text);
++}
++
++static void
++sweet_tx_trace(ipc_kmsg_t kmsg)
++{
++	mach_msg_header_t *h = ikm_header(kmsg);
++	const unsigned char *raw;
++	char text[81];
++	unsigned int i, off, count;
++
++	if (h == NULL || sweet_tx_lines >= 150) {
++		return;
++	}
++	if (task_pid(current_task()) != 26) {
++		return;
++	}
++	sweet_tx_lines++;
++	raw = (const unsigned char *)h;
++	for (i = 0; i < 80; i++) {
++		unsigned int at = sizeof(mach_msg_header_t) + i;
++		unsigned char c;
++		if (at >= h->msgh_size) {
++			break;
++		}
++		c = raw[at];
++		text[i] = (c >= 32 && c < 127) ? (char)c : '.';
++	}
++	text[i] = 0;
++	printf("SWEET TX id %u bits %x size %u | %s\n",
++	    h->msgh_id, h->msgh_bits, h->msgh_size, text);
++	if ((h->msgh_bits & MACH_MSGH_BITS_COMPLEX) == 0) {
++		return;
++	}
++	if (h->msgh_size <= sizeof(mach_msg_header_t) + sizeof(mach_msg_body_t)) {
++		return;
++	}
++	count = ((const mach_msg_body_t *)(raw + sizeof(mach_msg_header_t)))->msgh_descriptor_count;
++	if (count > 8) {
++		count = 8;
++	}
++	off = sizeof(mach_msg_header_t) + sizeof(mach_msg_body_t);
++	for (i = 0; i < count && off + 16 <= h->msgh_size; i++, off += 16) {
++		const uint32_t *d = (const uint32_t *)(raw + off);
++		uint32_t type = (d[0] >> 3) & 0x1f;
++		if (type == MACH_MSG_OOL_DESCRIPTOR) {
++			uint32_t sz = d[1];
++			const void *addr = *(const void *const *)(raw + off + 8);
++			sweet_tx_dump("OOL", addr, sz);
++		}
++	}
++}
++#endif
++
+ static mach_msg_return_t
+ mach_msg_trap_send(
+ 	/* shared args between send and receive */
+@@ -852,6 +934,9 @@ mach_msg_trap_send(
+ 		return mr;
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_tx_trace(kmsg);
++#endif
+ 	mr = ipc_kmsg_send(kmsg, option64, msg_timeout);
+ 
+ 	if (mr != MACH_MSG_SUCCESS) {
