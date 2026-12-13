@@ -1,0 +1,84 @@
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+index ea64791..b382752 100755
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -766,6 +766,69 @@ mach_msg_copyin_user_header(
+  *  Returns:
+  *      All of mach_msg_send error codes.
+  */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * SWEET TX trace v3: for pid 26 (SpringBoard), print every mach message sent
++ * (id, bits, size, target port identity) and then every printable run of four
++ * or more characters found in the first 512 bytes of the body, at most eight
++ * runs. XPC payloads are binary plists but the strings in them (service names,
++ * keys) are plain, so the runs name what the message is about.
++ */
++static uint32_t sweet_tx_lines;
++
++static void
++sweet_tx_strings(const unsigned char *body, unsigned int len)
++{
++	char run[65];
++	unsigned int i = 0, printed = 0;
++
++	if (len > 512) {
++		len = 512;
++	}
++	while (i < len && printed < 8) {
++		unsigned int j = i;
++		if (body[i] < 32 || body[i] >= 127) {
++			i++;
++			continue;
++		}
++		while (j < len && body[j] >= 32 && body[j] < 127 && (j - i) < 64) {
++			run[j - i] = (char)body[j];
++			j++;
++		}
++		if (j - i >= 4) {
++			run[j - i] = 0;
++			printf("SWEET TXS %s\n", run);
++			printed++;
++		}
++		i = (j > i) ? j : i + 1;
++	}
++}
++
++static void
++sweet_tx_trace(ipc_kmsg_t kmsg)
++{
++	mach_msg_header_t *h = ikm_header(kmsg);
++	const unsigned char *raw;
++	unsigned int i, size;
++
++	if (h == NULL || sweet_tx_lines >= 400) {
++		return;
++	}
++	if (task_pid(current_task()) != 26) {
++		return;
++	}
++	sweet_tx_lines++;
++	raw = (const unsigned char *)h;
++	size = h->msgh_size;
++	printf("SWEET TX id %u bits %x size %u to %p\n",
++	    h->msgh_id, h->msgh_bits, size, (void *)h->msgh_remote_port);
++	if (size <= sizeof(mach_msg_header_t)) {
++		return;
++	}
++	sweet_tx_strings(raw + sizeof(mach_msg_header_t), size - (unsigned int)sizeof(mach_msg_header_t));
++}
++#endif
++
+ static mach_msg_return_t
+ mach_msg_trap_send(
+ 	/* shared args between send and receive */
+@@ -852,6 +915,9 @@ mach_msg_trap_send(
+ 		return mr;
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_tx_trace(kmsg);
++#endif
+ 	mr = ipc_kmsg_send(kmsg, option64, msg_timeout);
+ 
+ 	if (mr != MACH_MSG_SUCCESS) {
