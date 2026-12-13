@@ -106,7 +106,7 @@ jobs:
           cp ci/9004-sweet-mach-msg-timeout.patch dxb/patches/9004-sweet-mach-msg-timeout.patch
           cp ci/9007-sweet-iokit-method-trace.patch dxb/patches/9007-sweet-iokit-method-trace.patch
           cp ci/9008-sweet-iokit-entry-trace.patch dxb/patches/9008-sweet-iokit-entry-trace.patch
-          cp ci/9010-sweet-tx-trace.patch dxb/patches/9010-sweet-tx-trace.patch
+          cp ci/9011-sweet-tx-trace2.patch dxb/patches/9011-sweet-tx-trace2.patch
           cp ci/lafa-hid/*.patch dxb/patches/ 2>/dev/null || true
           ls dxb/patches | head -3
           cp /tmp/xnu/patches/*.sh dxb/patches/ 2>/dev/null || true
