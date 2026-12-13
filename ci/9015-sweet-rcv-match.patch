@@ -1,0 +1,67 @@
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+index 03072cd..8583c93 100755
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -775,6 +775,37 @@ mach_msg_copyin_user_header(
+  */
+ static uint32_t sweet_owner_lines;
+ 
++#define SWEET_TBL 256
++static struct sweet_pending {
++	void            *reply;
++	int              opid;
++	uint32_t         id;
++} sweet_tbl[SWEET_TBL];
++static uint32_t sweet_tbl_n;
++
++static struct sweet_pending *
++sweet_tbl_find(void *reply)
++{
++	uint32_t i;
++	for (i = 0; i < SWEET_TBL && i < sweet_tbl_n; i++) {
++		if (sweet_tbl[i].reply == reply) {
++			return &sweet_tbl[i];
++		}
++	}
++	return NULL;
++}
++
++static void
++sweet_tbl_add(void *reply, int opid, uint32_t id)
++{
++	if (sweet_tbl_n < SWEET_TBL) {
++		sweet_tbl[sweet_tbl_n].reply = reply;
++		sweet_tbl[sweet_tbl_n].opid = opid;
++		sweet_tbl[sweet_tbl_n].id = id;
++		sweet_tbl_n++;
++	}
++}
++
+ static void
+ sweet_owner_trace(ipc_kmsg_t kmsg)
+ {
+@@ -813,6 +844,7 @@ sweet_owner_trace(ipc_kmsg_t kmsg)
+ 		owner = (task_t)p;
+ 		opid = task_pid(owner);
+ 	}
++	sweet_tbl_add((void *)h->msgh_local_port, opid, h->msgh_id);
+ 	printf("SWEET OWNER id %u to %p ownerpid %d reply %p\n",
+ 	    h->msgh_id, (void *)port, opid, (void *)h->msgh_local_port);
+ }
+@@ -957,8 +989,14 @@ sweet_rcv_trace(ipc_object_t object, mach_port_name_t sync_send)
+ 	if (task_pid(current_task()) != 26) {
+ 		return;
+ 	}
+-	sweet_rcv_lines++;
+-	printf("SWEET RCV port %p sync_send %u\n", (void *)object, sync_send);
++	{
++		struct sweet_pending *pend = sweet_tbl_find((void *)object);
++		if (pend != NULL && pend->opid != 1) {
++			sweet_rcv_lines++;
++			printf("SWEET RCVWAIT port %p id %u ownerpid %d sync_send %u\n",
++			    (void *)object, pend->id, pend->opid, sync_send);
++		}
++	}
+ }
+ #endif
+ 
