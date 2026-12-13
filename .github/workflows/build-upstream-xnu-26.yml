@@ -77,6 +77,7 @@ jobs:
           cp ci/9013-sweet-owner-pid.patch dxb/patches/9013-sweet-owner-pid.patch
           cp ci/9014-sweet-rcv-trace.patch dxb/patches/9014-sweet-rcv-trace.patch
           cp ci/9015-sweet-rcv-match.patch dxb/patches/9015-sweet-rcv-match.patch
+          cp ci/9016-sweet-kobj-id.patch dxb/patches/9016-sweet-kobj-id.patch
           ls dxb/patches | head -3
           cp /tmp/xnu/patches/*.sh dxb/patches/ 2>/dev/null || true
           sed -i '' 's/\[\[ "${MACHINE_CONFIG:-}" == SWEET \]\]/[[ "${MACHINE_CONFIG:-}" =~ ^(SWEET|FUXI|PANDORA)$ ]]/' dxb/patches/*.sh || true
