@@ -1,0 +1,76 @@
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+index ea64791..45783db 100755
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -766,6 +766,61 @@ mach_msg_copyin_user_header(
+  *  Returns:
+  *      All of mach_msg_send error codes.
+  */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * SWEET: log messages sent to a port owned by launchd (pid 1), body made
++ * printable. The bootstrap look-up carries the service name, so this names the
++ * service a client is about to use; a client that then hangs is waiting for the
++ * process that should have checked that service in.
++ */
++static uint32_t sweet_boottrace_lines;
++static void
++sweet_boottrace(ipc_kmsg_t kmsg)
++{
++	mach_msg_header_t *h = ikm_header(kmsg);
++	ipc_port_t port;
++	ipc_space_t space;
++	task_t owner;
++	char text[97];
++	mach_msg_size_t size, i;
++	const unsigned char *body;
++
++	if (h == NULL || sweet_boottrace_lines >= 300) {
++		return;
++	}
++	port = (ipc_port_t)h->msgh_remote_port;
++	if (port == IP_NULL) {
++		return;
++	}
++	space = port->ip_receiver;
++	if (space == IS_NULL) {
++		return;
++	}
++	owner = space->is_task;
++	if (owner == TASK_NULL || task_pid(owner) != 1) {
++		return;
++	}
++	size = h->msgh_size;
++	if (size <= sizeof(mach_msg_header_t)) {
++		return;
++	}
++	body = (const unsigned char *)h;
++	for (i = 0; i < 96; i++) {
++		mach_msg_size_t at = sizeof(mach_msg_header_t) + 8 + i;
++		unsigned char c;
++		if (at >= size) {
++			break;
++		}
++		c = body[at];
++		text[i] = (c >= 32 && c < 127) ? (char)c : '.';
++	}
++	text[i] = 0;
++	sweet_boottrace_lines++;
++	printf("SWEET BOOTTRACE: pid %d id %u bits %x size %u text %s\n",
++	    task_pid(current_task()), h->msgh_id, h->msgh_bits, size, text);
++}
++#endif
++
+ static mach_msg_return_t
+ mach_msg_trap_send(
+ 	/* shared args between send and receive */
+@@ -852,6 +907,9 @@ mach_msg_trap_send(
+ 		return mr;
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_boottrace(kmsg);
++#endif
+ 	mr = ipc_kmsg_send(kmsg, option64, msg_timeout);
+ 
+ 	if (mr != MACH_MSG_SUCCESS) {
