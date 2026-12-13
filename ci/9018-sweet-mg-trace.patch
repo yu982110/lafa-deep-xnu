@@ -1,20 +1,19 @@
 diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
-index d6ee4af..a8405d3 100755
+index d6ee4af..a824b41 100755
 --- a/osfmk/ipc/mach_msg.c
 +++ b/osfmk/ipc/mach_msg.c
-@@ -860,6 +860,126 @@ sweet_owner_trace(ipc_kmsg_t kmsg)
+@@ -860,6 +860,123 @@ sweet_owner_trace(ipc_kmsg_t kmsg)
  }
  #endif
  
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +/*
 + * SWEET 9018: trace one named process (boot-arg sweettrace=NAME, default
-+ * MobileGestaltHelper): every mach message it sends together with the target
-+ * port's owning pid and process name, and every reply port it then waits on.
-+ * proc_selfname/proc_name are the helpers the IOKit trace already uses.
++ * MobileGestaltHelper): every mach message it sends with the target port's
++ * owning pid and process name, and every reply port it then waits on.
 + */
 +extern void proc_selfname(char *name, int size);
-+extern int proc_name(int pid, char *name, int size);
++extern void proc_name(int pid, char *buf, int size);
 +
 +static char sweet_trc_name[64];
 +static int sweet_trc_parsed;
@@ -43,7 +42,7 @@ index d6ee4af..a8405d3 100755
 +	if (sweet_trc_lines >= 300) {
 +		return false;
 +	}
-+	proc_selfname(self, sizeof(self));
++	proc_selfname(self, (int)sizeof(self));
 +	return strcmp(self, sweet_trc_name) == 0;
 +}
 +
@@ -84,7 +83,7 @@ index d6ee4af..a8405d3 100755
 +		return;
 +	}
 +	port = (ipc_port_t)h->msgh_remote_port;
-+	opid = sweet_trc_owner(port, oname, sizeof(oname));
++	opid = sweet_trc_owner(port, oname, (int)sizeof(oname));
 +	sweet_trc_lines++;
 +	if (sweet_trc_n < SWEET_TRC_TBL) {
 +		sweet_trc_tbl[sweet_trc_n].reply = (void *)h->msgh_local_port;
@@ -93,8 +92,7 @@ index d6ee4af..a8405d3 100755
 +		sweet_trc_tbl[sweet_trc_n].bits = h->msgh_bits;
 +		sweet_trc_n++;
 +	}
-+	printf("SWEET TRC TX id %u bits %x size %u to %p owner %d(%s) reply %p
-+",
++	printf("SWEET TRC TX id %u bits %x size %u to %p owner %d(%s) reply %p\n",
 +	    h->msgh_id, h->msgh_bits, h->msgh_size, (void *)port, opid, oname,
 +	    (void *)h->msgh_local_port);
 +}
@@ -114,11 +112,10 @@ index d6ee4af..a8405d3 100755
 +			int opid = e->owner;
 +			oname[0] = 0;
 +			if (opid > 0) {
-+				proc_name(opid, oname, sizeof(oname));
++				proc_name(opid, oname, (int)sizeof(oname));
 +			}
 +			sweet_trc_lines++;
-+			printf("SWEET TRC WAIT port %p id %u owner %d(%s) bits %x
-+",
++			printf("SWEET TRC WAIT port %p id %u owner %d(%s) bits %x\n",
 +			    (void *)object, e->id, opid, oname, e->bits);
 +			return;
 +		}
@@ -129,7 +126,7 @@ index d6ee4af..a8405d3 100755
  static mach_msg_return_t
  mach_msg_trap_send(
  	/* shared args between send and receive */
-@@ -948,6 +1068,9 @@ mach_msg_trap_send(
+@@ -948,6 +1065,9 @@ mach_msg_trap_send(
  
  #if defined(ARM64_BOARD_CONFIG_SWEET)
  	sweet_owner_trace(kmsg);
@@ -139,7 +136,7 @@ index d6ee4af..a8405d3 100755
  #endif
  	mr = ipc_kmsg_send(kmsg, option64, msg_timeout);
  
-@@ -1090,6 +1213,9 @@ mach_msg_trap_receive(
+@@ -1090,6 +1210,9 @@ mach_msg_trap_receive(
  
  #if defined(ARM64_BOARD_CONFIG_SWEET)
  	sweet_rcv_trace(object, sync_send);
