@@ -1,0 +1,73 @@
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+index ea64791..bf708af 100755
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -766,6 +766,58 @@ mach_msg_copyin_user_header(
+  *  Returns:
+  *      All of mach_msg_send error codes.
+  */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * SWEET owner trace: for pid 26 (SpringBoard), on messages that carry a reply
++ * port (a synchronous request), print the id, the target port pointer and the
++ * pid of the task that owns the target port. Pointers are first checked to look
++ * like kernel addresses before anything is dereferenced.
++ */
++static uint32_t sweet_owner_lines;
++
++static void
++sweet_owner_trace(ipc_kmsg_t kmsg)
++{
++	mach_msg_header_t *h = ikm_header(kmsg);
++	ipc_port_t port;
++	ipc_space_t space;
++	task_t owner;
++	int opid = -1;
++	uintptr_t p;
++
++	if (h == NULL || sweet_owner_lines >= 200) {
++		return;
++	}
++	if (task_pid(current_task()) != 26) {
++		return;
++	}
++	/* local bits == reply port: a request that waits for an answer */
++	if (((h->msgh_bits >> 8) & 0xff) == 0) {
++		return;
++	}
++	sweet_owner_lines++;
++	p = (uintptr_t)h->msgh_remote_port;
++	if (p < 0xffff000000000000ULL) {
++		printf("SWEET OWNER id %u to %p OWNER-BAD-PTR\n", h->msgh_id, (void *)p);
++		return;
++	}
++	port = (ipc_port_t)p;
++	p = (uintptr_t)port->ip_receiver;
++	if (p < 0xffff000000000000ULL) {
++		printf("SWEET OWNER id %u to %p OWNER-BAD-SPACE\n", h->msgh_id, (void *)port);
++		return;
++	}
++	space = (ipc_space_t)p;
++	p = (uintptr_t)space->is_task;
++	if (p >= 0xffff000000000000ULL) {
++		owner = (task_t)p;
++		opid = task_pid(owner);
++	}
++	printf("SWEET OWNER id %u to %p ownerpid %d reply %p\n",
++	    h->msgh_id, (void *)port, opid, (void *)h->msgh_local_port);
++}
++#endif
++
+ static mach_msg_return_t
+ mach_msg_trap_send(
+ 	/* shared args between send and receive */
+@@ -852,6 +904,9 @@ mach_msg_trap_send(
+ 		return mr;
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_owner_trace(kmsg);
++#endif
+ 	mr = ipc_kmsg_send(kmsg, option64, msg_timeout);
+ 
+ 	if (mr != MACH_MSG_SUCCESS) {
