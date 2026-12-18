@@ -596,18 +596,20 @@ parf_setup(void)
 {
 	vm_offset_t p = w->parf;
 
+	/* lafa values from the vendor's msm_pcie_enable_link()/msm_pcie_disable_dbi_mirroring(): dm_core is 0x4_00000000,
+	 * iatu is 0x4_10000000, SYS_CTRL 0x365e, MHI_CLOCK_RESET_CTRL bit 4 cleared, no AXI write halt. */
 	wr(p + 0x1000, 0x4);                                    /* DEVICE_TYPE: root complex */
 	wr(p + 0x040, rd(p + 0x040) & ~1u);                     /* PHY_CTRL: PHY_TEST_PWR_DOWN off */
-	wr(p + 0x350, 0x40000000);                              /* DBI_BASE_ADDR_V2 */
-	wr(p + 0x354, 0);
-	wr(p + 0x634, 0x40001000);                              /* ATU_BASE_ADDR */
-	wr(p + 0x638, 0);
-	wr(p + 0x358, 0);                                       /* SLV_ADDR_SPACE_SIZE_V2 */
-	wr(p + 0x35c, 0x80000000);
-	wr(p + 0x000, rd(p + 0x000) & ~(1u << 29));             /* SYS_CTRL: MAC_PHY_POWERDOWN_IN_P2_D_MUX_EN */
-	wr(p + 0x174, rd(p + 0x174) | (1u << 4));               /* MHI_CLOCK_RESET_CTRL: BYPASS */
 	wr(p + 0x020, rd(p + 0x020) & ~(1u << 5));              /* PM_CTRL: REQ_NOT_ENTR_L1 */
-	wr(p + 0x1a8, rd(p + 0x1a8) | (1u << 31));              /* AXI_MSTR_WR_ADDR_HALT_V2: EN */
+	wr(p + 0x000, 0x365e);                                  /* SYS_CTRL: vendor's reset value for lafa */
+	wr(p + 0x174, rd(p + 0x174) & ~(1u << 4));              /* MHI_CLOCK_RESET_CTRL: vendor clears bit 4 */
+	wr(p + 0x350, 0x00000000);                              /* DBI_BASE_ADDR = dm_core low */
+	wr(p + 0x354, 0x00000004);                              /* DBI_BASE_ADDR_HI = 0x4 */
+	wr(p + 0x634, 0x10000000);                              /* ATU_BASE_ADDR = iatu low */
+	wr(p + 0x638, 0x00000004);                              /* ATU_BASE_ADDR_HI = 0x4 */
+	wr(p + 0x358, 0);                                       /* SLV_ADDR_SPACE_SIZE */
+	wr(p + 0x35c, 0x80000000);
+	wr(p + 0x1a8, rd(p + 0x1a8) & ~(1u << 31));             /* AXI_MSTR_WR_ADDR_HALT: no halt (wr_halt_size 0) */
 	wr(p + 0x2c48, rd(p + 0x2c48) & ~1u);                   /* vendor CESTA_CLKREQ_SEL off (qcom,pcie-clkreq-offset) */
 }
 
