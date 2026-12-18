@@ -1,0 +1,134 @@
+name: build lafa xnu 12377 (K90 kernel, macOS-26 fallback)
+
+on:
+  workflow_dispatch:
+    inputs:
+      wifi:
+        description: "1 = build ath12k WiFi (slow)"
+        default: "0"
+      overlay:
+        description: "1 = apply kernel-overlay (lafa), 0 = stock K90 validation"
+        default: "1"
+  push:
+    paths:
+      - "kernel-overlay/**"
+      - ".github/workflows/build-lafa-kernel2.yml"
+
+concurrency:
+  group: lafa-kernel2-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      K90_REPO: https://github.com/iola1999/hackios-xnu-kernel.git
+      K90_BRANCH: k90-port
+      K90_SHA: 7a5f113838d48cbfb7b39284238eff1dfbd7651c
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: choose Xcode
+        run: |
+          set -e
+          for d in /Applications/Xcode_27.1.app /Applications/Xcode_27.app /Applications/Xcode.app; do
+            if [ -d "$d/Contents/Developer" ]; then echo "DEVELOPER_DIR=$d/Contents/Developer" >> "$GITHUB_ENV"; break; fi
+          done
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+          xcodebuild -version || true
+
+      - name: fetch K90 kernel + lafa overlay
+        run: |
+          set -e
+          if [ -n "$K90_SHA" ]; then
+            git init -q k
+            git -C k remote add origin "$K90_REPO"
+            git -C k fetch -q --depth 1 origin "$K90_SHA"
+            git -C k checkout -q FETCH_HEAD
+          else
+            git clone -q --depth 1 -b "$K90_BRANCH" "$K90_REPO" k
+          fi
+          git -C k rev-parse HEAD
+          if [ "${{ inputs.overlay || '1' }}" = "1" ] && [ -d kernel-overlay ]; then
+            cp -a kernel-overlay/. k/
+            (cd k && bash apply.sh)
+          fi
+          ls k/common/devices/ | head
+
+      - name: toolchain
+        run: |
+          set -e
+          brew install make unifdef
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/bin"
+          printf "#!/bin/sh\nexec /usr/sbin/sysctl -n hw.ncpu\n" > "$HOME/bin/nproc"
+          chmod +x "$HOME/bin/nproc"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "install -> $(which install)"; echo "gmake -> $(which gmake)"; echo "nproc -> $("$HOME/bin/nproc")"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          df -h /
+
+      - name: apply xnu26
+        working-directory: k
+        run: |
+          set -e
+          xnu26/apply.sh
+
+      - name: deps stage1
+        working-directory: k
+        run: |
+          set -e
+          for i in 1 2 3; do
+            if xnu26/deps-macos.sh --stage1; then exit 0; fi
+            echo "stage1 failed (attempt $i), retrying..."; sleep 20
+          done
+          exit 1
+
+      - name: export headers
+        working-directory: k
+        run: |
+          set -e
+          mkdir -p out
+          xnu26/build-macos.sh exporthdrs installhdrs > out/headers.log 2>&1 || { tail -120 out/headers.log; exit 1; }
+
+      - name: deps stage2
+        working-directory: k
+        run: xnu26/deps-macos.sh --stage2
+
+      - name: build kernel
+        working-directory: k
+        run: |
+          set -e
+          mkdir -p out
+          if [ "${{ inputs.wifi || '0' }}" = "1" ]; then bash tools/mk-ath12k.sh; NO_WIFI=""; else NO_WIFI=1; fi
+          NO_WIFI="$NO_WIFI" bash xnu26/build-macos.sh > out/xnu26-build.log 2>&1 || {
+            tail -160 out/xnu26-build.log
+            exit 1
+          }
+
+      - name: collect
+        if: always()
+        working-directory: k
+        run: |
+          mkdir -p out/artifact
+          cp -v xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837 out/artifact/ 2>/dev/null || true
+          cp -v out/xnu26-build.log out/artifact/ 2>/dev/null || true
+          (cd out/artifact && shasum -a 256 * > SHA256SUMS) || true
+          ls -lh out/artifact
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lafa-kernel-12377
+          path: k/out/artifact/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: failure digest
+        if: failure()
+        run: |
+          grep -n -m 80 -E "error:|fatal error|No rule|undefined|did not apply|ERROR" k/out/*.log 2>/dev/null || true
+          df -h /
