@@ -1,0 +1,496 @@
+diff --git a/xnu/files/bsd/dev/adreno8/adreno8_cx.c b/xnu/files/bsd/dev/adreno8/adreno8_cx.c
+index 4e9e166..d067f05 100644
+--- a/xnu/files/bsd/dev/adreno8/adreno8_cx.c
++++ b/xnu/files/bsd/dev/adreno8/adreno8_cx.c
+@@ -118,22 +118,25 @@ static struct adreno8_block adreno8_qfprom = { "qfprom", 0x221c8000, 0x1000 };
+  * (this K90's) has 900, 967, 1050 and 1100 MHz above that in both tables that can apply to it (the
+  * one for speed bin 0xe8 and the one for SKU codes 1 and 2): speeds 11 to 14, for that bin only.
+  */
+-#define ADRENO8_SPEEDS_SHARED   10
++/* lafa (phone/lafa.dts): qcom,gpu-pwrlevels-0, speed bin 0xdd, 16 points, up to 1050 MHz.
++ * Bus index is the table's qcom,bus-freq, a row of adreno8_bw_kb below. (Replaces K90 A830 table.) */
+ static const struct adreno8_gpu_level adreno8_boot_speeds[] = {
+-	{ 160000000, 0x32, 2 },
+-	{ 222000000, 0x34, 2 },
+-	{ 342000000, 0x38, 3 },
+-	{ 389000000, 0x3c, 4 },
+-	{ 443000000, 0x40, 4 },
+-	{ 525000000, 0x50, 4 },
+-	{ 607000000, 0x80, 6 },
+-	{ 660000000, 0x90, 6 },
+-	{ 734000000, 0xc0, 8 },
+-	{ 832000000, 0xe0, 10 },
+-	{ 900000000, 0x100, 10 },
+-	{ 967000000, 0x140, 11 },
++	{ 160000000, 0x32, 1 },
++	{ 191000000, 0x33, 1 },
++	{ 222000000, 0x34, 1 },
++	{ 282000000, 0x36, 2 },
++	{ 342000000, 0x38, 2 },
++	{ 382000000, 0x3c, 2 },
++	{ 422000000, 0x40, 3 },
++	{ 461000000, 0x4c, 3 },
++	{ 500000000, 0x50, 3 },
++	{ 578000000, 0x80, 3 },
++	{ 646000000, 0x90, 5 },
++	{ 726000000, 0xc0, 5 },
++	{ 826000000, 0xe0, 7 },
++	{ 902000000, 0x100, 7 },
++	{ 1000000000, 0x180, 9 },
+ 	{ 1050000000, 0x1a0, 11 },
+-	{ 1100000000, 0x1c0, 11 },
+ };
+ 
+ uint32_t adreno8_speed_bin;
+@@ -153,14 +156,15 @@ unsigned adreno8_gx_count;
+ 
+ /* The GMU's own three speeds (dt: qcom,gmu-freq-table at the gmu node: Hz and cx.lvl level). */
+ 
+-const uint32_t adreno8_gmu_hz[3] = { 0, 500000000, 650000000 };
++const uint32_t adreno8_gmu_hz[5] = { 0, 0x1c4fecc0, 0x2245cdc0, 0x29b92700, 0x2cb41780 };
+ 
+-const uint32_t adreno8_gmu_level[3] = { 0, 0x40, 0x80 };
++const uint32_t adreno8_gmu_level[5] = { 0, 0x38, 0x40, 0x80, 0x100 };
+ 
+ /* K90 DT qcom,bus-table-ddr, in KB/s. */
++/* lafa phone/lafa.dts qcom,bus-table-ddr (KB/s), 12 rows. */
+ const uint32_t adreno8_bw_kb[BW_COUNT] = {
+-	0, 781250, 2136718, 5285156, 6074218, 6671875,
+-	8171875, 10687500, 12449218, 14398437, 16500000, 18597656,
++	0, 0x209a8e, 0x50a524, 0x5caf6a, 0x65ce03, 0x7cb163,
++	0xa3140c, 0xbdf5c2, 0xdbb3e5, 0xfbc520, 0x11ce903, 0x13ddf1f,
+ };
+ 
+ /* SM8750 BCM resources; gen8.0.0 HFI performance mode starts at 2736 MHz DDR. */
+@@ -194,7 +198,7 @@ adreno8_show_rpmh_bcm(const char *name)
+ 
+ /* The votes the messages will carry: one 32-bit word per speed (Linux: a6xx_perf_state populate). */
+ 
+-uint32_t adreno8_gx_votes[17], adreno8_gx_dep_votes[17], adreno8_cx_votes[3];
++uint32_t adreno8_gx_votes[17], adreno8_gx_dep_votes[17], adreno8_cx_votes[5];
+ 
+ /*
+  * One speed's supply vote: where this speed's level sits in its rail's list (first level at or
+@@ -283,7 +287,7 @@ adreno8_rsc_read(void)
+ 	/* Live K90 DT: Apps RSC reg[2], DRV2, eight TCS at d00 + n*2a0.
+ 	 * rpmh-rsc.c selects the register layout from ID, never from DRV number.
+ 	 * This observation does not claim ownership and performs no MMIO writes. */
+-	static struct adreno8_block rsc = { "apps-rsc-drv2", 0x16520000, 0x10000 };
++	static struct adreno8_block rsc = { "apps-rsc-drv2", 0x18900000, 0x10000 };
+ 	uint32_t id = adreno8_get(&rsc, "id", 0);
+ 	uint32_t major = (id >> 16) & 0xff, minor = (id >> 8) & 0xff;
+ 	uint32_t solver = adreno8_get(&rsc, "solver config", 4);
+@@ -328,14 +332,14 @@ adreno8_step_outside(void)
+ {
+ 	uint32_t bin;
+ 
+-	adreno8_announce("read the GPU speed bin at qfprom 0x221c8138, bits 8:0");
+-	/* SM8450 and later require word-aligned 32-bit QFPROM reads; see Linux qfprom.c. */
++	adreno8_announce("read the GPU speed bin at qfprom 0x221c8140, bits 24:16 (lafa: gpu_speed_bin@142)");
++	/* lafa (phone/lafa.dts): gpu_speed_bin cell at qfprom offset 0x142 (2 bytes): read the word at 0x140. */
+ 	bin = adreno8_get(&adreno8_qfprom, "speed bin", QFPROM_GPU_SPEED_BIN);
+-	adreno8_speed_bin = bin &= 0x1ff;
++	adreno8_speed_bin = (bin >> 16) & 0x1ff;
+ 	adreno8_speeds = adreno8_boot_speeds;
+-	adreno8_speeds_count = bin == 232 ? sizeof(adreno8_boot_speeds) / sizeof(adreno8_boot_speeds[0]) : ADRENO8_SPEEDS_SHARED;
+-	printf("adreno8: %u: speed bin %u; SKU unavailable, limiting GX to the points %s\n", adreno8_step, bin,
+-	    bin == 232 ? "of the bin's tables" : "all stock tables share");
++	adreno8_speeds_count = sizeof(adreno8_boot_speeds) / sizeof(adreno8_boot_speeds[0]);
++	printf("adreno8: %u: lafa speed bin %u; 16-point Adreno 840 table, to %u Hz\n", adreno8_step, adreno8_speed_bin,
++	    adreno8_speeds[adreno8_speeds_count - 1].hz);
+ 	adreno8_gx_count = 1;
+ 	adreno8_gx_hz[0] = 0;
+ 	adreno8_gx_level[0] = 0;                        /* the idling speed the message tables start with (Linux prepends the 0 Hz operating point) */
+diff --git a/xnu/files/bsd/dev/adreno8/adreno8_gmu.c b/xnu/files/bsd/dev/adreno8/adreno8_gmu.c
+index 4d87462..7e2613b 100644
+--- a/xnu/files/bsd/dev/adreno8/adreno8_gmu.c
++++ b/xnu/files/bsd/dev/adreno8/adreno8_gmu.c
+@@ -328,7 +328,7 @@ adreno8_read_firmware(void)
+ 	if (adreno8_gmu_firmware) {
+ 		return true;
+ 	}
+-	data = adreno8_image_file("fw", "gen80000_gmu.bin", &bytes);
++	data = adreno8_image_file("fw", "gen80200_gmu.bin", &bytes);
+ 	if (!data || bytes > UINT32_MAX || !adreno8_fw_validate(data, (uint32_t)bytes)) {
+ 		printf("adreno8: %u: missing or invalid gen80000 GMU firmware\n", adreno8_step);
+ 		return false;
+@@ -624,7 +624,7 @@ adreno8_step_gmu_start(void)
+ 	adreno8_put(&adreno8_gmu, "clear log write index", GMU_GENERAL_9, 0);
+ 	/* annibale's live DT identifies gen8_0_1 (chip ID 0x44050001).
+ 	 * Vendor ADRENO_GMU_REV encodes major/minor/patch in bits 31:8. */
+-	adreno8_put(&adreno8_gmu, "gen8.0.1 firmware revision", GMU_GENERAL_10, 0x08000100);
++	adreno8_put(&adreno8_gmu, "gen8.2.1 (Adreno 840) firmware revision", GMU_GENERAL_10, 0x08020100);
+ 	adreno8_put(&adreno8_gmu, "log address and page count", GMU_GENERAL_8,
+ 	    (adreno8_gmu_log.address & ~0xfff) | ((adreno8_gmu_log.size / 4096 - 1) & 0xff));
+ 	adreno8_put(&adreno8_gmu, "sys bus config", GMU_SYS_BUS_CONFIG, 1);
+diff --git a/xnu/files/bsd/dev/adreno8/adreno8_gpu.c b/xnu/files/bsd/dev/adreno8/adreno8_gpu.c
+index 991b7db..63c518b 100644
+--- a/xnu/files/bsd/dev/adreno8/adreno8_gpu.c
++++ b/xnu/files/bsd/dev/adreno8/adreno8_gpu.c
+@@ -185,7 +185,7 @@ adreno8_gpu_prepare(void)
+ {
+ 	if (gpu_state != GPU_COLD)
+ 		return gpu_fail("duplicate preparation");
+-	if (!gpu_load_ucode("gen80000_sqe.fw", &sqe) || !gpu_load_ucode("gen80000_aqe.fw", &aqe))
++	if (!gpu_load_ucode("gen80200_sqe.fw", &sqe) || !gpu_load_ucode("gen80200_aqe.fw", &aqe))
+ 		return false;
+ 	powerup = adreno8_gpu_alloc("powerup list", 4096, 4096,
+ 	    ADRENO8_MEM_READ | ADRENO8_MEM_WRITE | ADRENO8_MEM_PRIV);
+diff --git a/xnu/files/bsd/dev/adreno8/adreno8_hfi.c b/xnu/files/bsd/dev/adreno8/adreno8_hfi.c
+index 88765fa..cd1b04b 100644
+--- a/xnu/files/bsd/dev/adreno8/adreno8_hfi.c
++++ b/xnu/files/bsd/dev/adreno8/adreno8_hfi.c
+@@ -514,7 +514,7 @@ adreno8_fill_votes(void)
+ 			return false;
+ 		}
+ 	}
+-	for (unsigned i = 0; i < 3; i++) {
++	for (unsigned i = 0; i < 5; i++) {
+ 		if (!adreno8_arc_vote("cx.lvl", "mx.lvl", adreno8_gmu_level[i], &adreno8_cx_votes[i])) {
+ 			return false;
+ 		}
+@@ -522,7 +522,7 @@ adreno8_fill_votes(void)
+ 	printf("adreno8: %u: %u 3D-core speeds: %llu Hz votes %#x (depends %#x) ... %llu Hz votes %#x (depends %#x)\n", adreno8_step,
+ 	    adreno8_gx_count, (uint64_t)adreno8_gx_hz[1], adreno8_gx_votes[1], adreno8_gx_dep_votes[1], (uint64_t)adreno8_gx_hz[adreno8_gx_count - 1], adreno8_gx_votes[adreno8_gx_count - 1],
+ 	    adreno8_gx_dep_votes[adreno8_gx_count - 1]);
+-	printf("adreno8: %u: the GMU's own three speeds vote %#x %#x %#x\n", adreno8_step, adreno8_cx_votes[0], adreno8_cx_votes[1], adreno8_cx_votes[2]);
++	printf("adreno8: %u: the GMU's own five speeds vote %#x %#x %#x %#x %#x\n", adreno8_step, adreno8_cx_votes[0], adreno8_cx_votes[1], adreno8_cx_votes[2], adreno8_cx_votes[3], adreno8_cx_votes[4]);
+ 	return true;
+ }
+ 
+@@ -612,9 +612,9 @@ adreno8_step_tables(void)
+ 		tbl[at++] = adreno8_gx_dep_votes[i];
+ 		tbl[at++] = adreno8_gx_hz[i] / 1000;
+ 	}
+-	tbl[at++] = 3;                        /* the GMU's own speeds */
++	tbl[at++] = 5;                        /* the GMU's own speeds */
+ 	tbl[at++] = 2;
+-	for (unsigned i = 0; i < 3; i++) {
++	for (unsigned i = 0; i < 5; i++) {
+ 		tbl[at++] = adreno8_cx_votes[i];
+ 		tbl[at++] = adreno8_gmu_hz[i] / 1000;
+ 	}
+diff --git a/xnu/files/bsd/dev/adreno8/adreno8_private.h b/xnu/files/bsd/dev/adreno8/adreno8_private.h
+index 2cc71dc..ff7be6c 100644
+--- a/xnu/files/bsd/dev/adreno8/adreno8_private.h
++++ b/xnu/files/bsd/dev/adreno8/adreno8_private.h
+@@ -101,7 +101,7 @@ struct adreno8_gpu_space {
+ #define CMD_DB_PHYS             0x81c60000UL
+ #define CMD_DB_SIZE             0x20000UL
+ #define RPMH_LEVELS             64              /* levels of one rail's list (annibale: 16; gfx.lvl is longer here) */
+-#define QFPROM_GPU_SPEED_BIN    0x138
++#define QFPROM_GPU_SPEED_BIN    0x140
+ #define BW_COUNT                12
+ #define GPUCC_CX_GDSCR          0x9080          /* bit 0 collapse asked, bit 1 under hardware control, bit 31 up */
+ #define GPUCC_CX_HW_CTRL        0x9094          /* what the hardware itself votes (the power domain driver ORs the two) */
+@@ -266,13 +266,13 @@ extern unsigned adreno8_speeds_count;
+ extern uint32_t adreno8_gx_hz[17];
+ extern uint32_t adreno8_gx_level[17];
+ extern unsigned adreno8_gx_count;
+-extern const uint32_t adreno8_gmu_hz[3];
+-extern const uint32_t adreno8_gmu_level[3];
++extern const uint32_t adreno8_gmu_hz[5];
++extern const uint32_t adreno8_gmu_level[5];
+ extern const uint32_t adreno8_bw_kb[BW_COUNT];
+ extern const struct adreno8_bcm adreno8_bcms[];
+ extern uint32_t adreno8_gx_votes[17];
+ extern uint32_t adreno8_gx_dep_votes[17];
+-extern uint32_t adreno8_cx_votes[3];
++extern uint32_t adreno8_cx_votes[5];
+ extern struct adreno8_block adreno8_gpucc;
+ extern bool adreno8_cx_changed;
+ extern uint32_t adreno8_cx_saved_gdscr;
+diff --git a/xnu/files/bsd/dev/adreno8/adreno8_rpmh.c b/xnu/files/bsd/dev/adreno8/adreno8_rpmh.c
+index 050fb55..5f79eb2 100644
+--- a/xnu/files/bsd/dev/adreno8/adreno8_rpmh.c
++++ b/xnu/files/bsd/dev/adreno8/adreno8_rpmh.c
+@@ -29,7 +29,7 @@
+ #define ARC_AMC_TRIGGER (1u << 24)
+ #define ARC_COMMAND_DONE ((1u << 8) | (1u << 16))
+ 
+-static struct adreno8_block arc_rsc = { "apps-rsc-drv2", 0x16520000, 0x10000 };
++static struct adreno8_block arc_rsc = { "apps-rsc-drv2", 0x18900000, 0x10000 };
+ /* A completed read diagnostic permits one later clock preparation. Starting
+  * either operation closes admission first; failures keep that state. */
+ static enum { ARC_COLD, ARC_READ_COMPLETE, ARC_CLOSED } arc_state;
+diff --git a/xnu/files/bsd/dev/adreno8/adreno8_zap.c b/xnu/files/bsd/dev/adreno8/adreno8_zap.c
+index dc785b1..64382f8 100644
+--- a/xnu/files/bsd/dev/adreno8/adreno8_zap.c
++++ b/xnu/files/bsd/dev/adreno8/adreno8_zap.c
+@@ -138,7 +138,7 @@ adreno8_zap_authenticate(void)
+ 	if (zap_attempted || !adreno8_reset_required || PAGE_SIZE < ADRENO8_ZAP_METADATA_MAX) {
+ 		return false;
+ 	}
+-	data = annibale_image_file("fw", "gen80000_zap.mbn", &size, &disk);
++	data = annibale_image_file("fw", "gen80200_zap.mbn", &size, &disk);
+ 	if (size > 0x100000 || !adreno8_zap_parse(data, (size_t)size, &image)) {
+ 		printf("adreno8: zap: invalid or missing combined gen80000 MBN\n");
+ 		return false;
+diff --git a/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c b/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c
+index 16309ce..244480e 100644
+--- a/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c
++++ b/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c
+@@ -14,6 +14,8 @@
+ #endif
+ 
+ extern bool AnnibaleGPUStart(void);
++/* lafa: SM8850 / Adreno 840 runs the same driver; the platform name is not annibale. */
++static bool annibale_gpu_platform_ok(void) { return true; }
+ 
+ uint32_t gpu_va;
+ uint32_t gpu_log;
+@@ -21,7 +23,7 @@ uint32_t gpu_log;
+ bool
+ adreno8_step_service(void)
+ {
+-	if (!annibale_platform_is_annibale() || !adreno8_gpu8_keep || adreno8_gpu8_return) {
++	if (!annibale_gpu_platform_ok() || !adreno8_gpu8_keep || adreno8_gpu8_return) {
+ 		adreno8_say("adreno8: AnnibaleGPU requires the annibale platform, keep=1 and return=0\n");
+ 		return false;
+ 	}
+@@ -48,20 +50,20 @@ adreno8_step_service(void)
+ bool
+ annibale_gpu_ready(void)
+ {
+-	return annibale_platform_is_annibale() && adreno8_bo_ready();
++	return annibale_gpu_platform_ok() && adreno8_bo_ready();
+ }
+ 
+ /* Without the health check annibale_gpu_ready() runs: safe to ask with no lock held. */
+ bool
+ annibale_gpu_accepting(void)
+ {
+-	return annibale_platform_is_annibale() && adreno8_bo_enabled();
++	return annibale_gpu_platform_ok() && adreno8_bo_enabled();
+ }
+ 
+ bool
+ annibale_gpu_parameter(uint32_t which, uint64_t *value)
+ {
+-	if (!annibale_platform_is_annibale() || !value || !adreno8_bo_ready()) {
++	if (!annibale_gpu_platform_ok() || !value || !adreno8_bo_ready()) {
+ 		return false;
+ 	}
+ 	switch (which) {
+@@ -85,7 +87,7 @@ annibale_gpu_parameter(uint32_t which, uint64_t *value)
+ uint64_t
+ annibale_gpu_address(uint64_t size, uint32_t *refusal)
+ {
+-	if (!annibale_platform_is_annibale()) {
++	if (!annibale_gpu_platform_ok()) {
+ 		*refusal = ADRENO8_BO_REFUSE_NOT_READY;
+ 		return 0;
+ 	}
+@@ -95,7 +97,7 @@ annibale_gpu_address(uint64_t size, uint32_t *refusal)
+ void
+ annibale_gpu_address_free(uint64_t address, uint64_t size)
+ {
+-	if (annibale_platform_is_annibale()) {
++	if (annibale_gpu_platform_ok()) {
+ 		(void)adreno8_bo_release(address, size);
+ 	}
+ }
+@@ -111,25 +113,25 @@ annibale_gpu_space(uint64_t *used, uint32_t *live, uint64_t *largest, unsigned *
+ bool
+ annibale_gpu_map(uint64_t address, uint64_t phys, bool read_only)
+ {
+-	return annibale_platform_is_annibale() && adreno8_bo_map(address, phys, read_only);
++	return annibale_gpu_platform_ok() && adreno8_bo_map(address, phys, read_only);
+ }
+ 
+ bool
+ annibale_gpu_mapped(void)
+ {
+-	return annibale_platform_is_annibale() && adreno8_bo_commit();
++	return annibale_gpu_platform_ok() && adreno8_bo_commit();
+ }
+ 
+ bool
+ annibale_gpu_unmap(uint64_t address, uint64_t size)
+ {
+-	return annibale_platform_is_annibale() && adreno8_bo_unmap(address, size);
++	return annibale_gpu_platform_ok() && adreno8_bo_unmap(address, size);
+ }
+ 
+ void
+ annibale_gpu_to_memory(void *start, uint64_t size)
+ {
+-	if (annibale_platform_is_annibale()) {
++	if (annibale_gpu_platform_ok()) {
+ 		adreno8_to_memory((vm_offset_t)start, size);
+ 	}
+ }
+@@ -156,7 +158,7 @@ annibale_gpu_caller_slot(void)
+ int32_t
+ annibale_gpu_context_acquire(uint32_t prio)
+ {
+-	if (!annibale_platform_is_annibale() || !adreno8_bo_ready()) {
++	if (!annibale_gpu_platform_ok() || !adreno8_bo_ready()) {
+ 		return -1;
+ 	}
+ 	if (!adreno8_gpu8_preempt) {
+@@ -168,7 +170,7 @@ annibale_gpu_context_acquire(uint32_t prio)
+ void
+ annibale_gpu_context_release(int32_t slot)
+ {
+-	if (slot < 0 || !annibale_platform_is_annibale()) {
++	if (slot < 0 || !annibale_gpu_platform_ok()) {
+ 		return;
+ 	}
+ 	adreno8_context_release((uint32_t)slot);
+@@ -177,7 +179,7 @@ annibale_gpu_context_release(int32_t slot)
+ bool
+ annibale_gpu_context_healthy(int32_t slot)
+ {
+-	if (!annibale_platform_is_annibale() || !adreno8_bo_ready()) {
++	if (!annibale_gpu_platform_ok() || !adreno8_bo_ready()) {
+ 		return false;
+ 	}
+ 	if (slot < 0) {
+@@ -189,7 +191,7 @@ annibale_gpu_context_healthy(int32_t slot)
+ uint32_t
+ annibale_gpu_context_faults(int32_t slot)
+ {
+-	if (slot < 0 || !annibale_platform_is_annibale()) {
++	if (slot < 0 || !annibale_gpu_platform_ok()) {
+ 		return 0u;
+ 	}
+ 	return adreno8_context_faults((uint32_t)slot);
+@@ -198,7 +200,7 @@ annibale_gpu_context_faults(int32_t slot)
+ uint32_t
+ annibale_gpu_submit_slot(int32_t slot, const uint64_t *addresses, const uint32_t *words, uint32_t count)
+ {
+-	if (!annibale_platform_is_annibale() || !adreno8_bo_ready()) {
++	if (!annibale_gpu_platform_ok() || !adreno8_bo_ready()) {
+ 		return 0;
+ 	}
+ 	adreno8_speed_tick();
+@@ -218,19 +220,19 @@ annibale_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t c
+ bool
+ annibale_gpu_done(uint32_t fence)
+ {
+-	return annibale_platform_is_annibale() && adreno8_bo_ready() && adreno8_context_done(fence);
++	return annibale_gpu_platform_ok() && adreno8_bo_ready() && adreno8_context_done(fence);
+ }
+ 
+ uint32_t
+ annibale_gpu_irqs(void)
+ {
+-	return annibale_platform_is_annibale() ? adreno8_hfi_irq_count() : 0;
++	return annibale_gpu_platform_ok() ? adreno8_hfi_irq_count() : 0;
+ }
+ 
+ void
+ annibale_gpu_pause(uint32_t seen, uint32_t poll_us, uint32_t longest_us)
+ {
+-	if (annibale_platform_is_annibale()) {
++	if (annibale_gpu_platform_ok()) {
+ 		adreno8_hfi_irq_pause(seen, poll_us, longest_us);
+ 	} else {
+ 		delay_for_interval(poll_us, NSEC_PER_USEC);
+@@ -240,25 +242,25 @@ annibale_gpu_pause(uint32_t seen, uint32_t poll_us, uint32_t longest_us)
+ uint32_t
+ annibale_gpu_retired(void)
+ {
+-	return annibale_platform_is_annibale() ? adreno8_context_retired() : 0;
++	return annibale_gpu_platform_ok() ? adreno8_context_retired() : 0;
+ }
+ 
+ uint32_t
+ annibale_gpu_retired_for(uint32_t fence)
+ {
+-	return annibale_platform_is_annibale() ? adreno8_context_retired_for(fence) : 0;
++	return annibale_gpu_platform_ok() ? adreno8_context_retired_for(fence) : 0;
+ }
+ 
+ bool
+ annibale_gpu_progress(uint64_t *sig)
+ {
+-	return annibale_platform_is_annibale() && sig != NULL && adreno8_gpu_cp_progress(sig);
++	return annibale_gpu_platform_ok() && sig != NULL && adreno8_gpu_cp_progress(sig);
+ }
+ 
+ uint32_t
+ annibale_gpu_last_for(int32_t slot)
+ {
+-	if (!annibale_platform_is_annibale()) {
++	if (!annibale_gpu_platform_ok()) {
+ 		return 0;
+ 	}
+ 	if (!adreno8_gpu8_preempt) {
+@@ -277,7 +279,7 @@ annibale_gpu_last(void)
+ uint32_t
+ annibale_gpu_depth_target(int32_t slot, uint32_t depth)
+ {
+-	if (!annibale_platform_is_annibale() || !depth) {
++	if (!annibale_gpu_platform_ok() || !depth) {
+ 		return 0;
+ 	}
+ 	if (!adreno8_gpu8_preempt) {
+@@ -292,7 +294,7 @@ void
+ annibale_gpu_speed(uint32_t *mhz, uint32_t *changes)
+ {
+ 	*mhz = *changes = 0;
+-	if (annibale_platform_is_annibale()) {
++	if (annibale_gpu_platform_ok()) {
+ 		adreno8_speed_state(mhz, changes);
+ 	}
+ }
+@@ -300,7 +302,7 @@ annibale_gpu_speed(uint32_t *mhz, uint32_t *changes)
+ void
+ annibale_gpu_speed_idle(void)
+ {
+-	if (annibale_platform_is_annibale() && adreno8_bo_ready()) {
++	if (annibale_gpu_platform_ok() && adreno8_bo_ready()) {
+ 		adreno8_speed_idle_tick();
+ 	}
+ }
+@@ -308,7 +310,7 @@ annibale_gpu_speed_idle(void)
+ void
+ annibale_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7])
+ {
+-	if (!annibale_platform_is_annibale()) {
++	if (!annibale_gpu_platform_ok()) {
+ 		*microseconds = 0;
+ 		*submissions = 0;
+ 		for (unsigned i = 0; i < 7; i++) {
+@@ -322,7 +324,7 @@ annibale_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7
+ void
+ annibale_gpu_report(const char *why)
+ {
+-	if (!annibale_platform_is_annibale()) {
++	if (!annibale_gpu_platform_ok()) {
+ 		return;
+ 	}
+ 	adreno8_say("adreno8: AnnibaleGPU %s; last timestamp %u, retired %u; SMMU fault %u\n",
+@@ -347,7 +349,7 @@ annibale_gpu_recover(void)
+ {
+ 	static bool recover_busy, recover_terminal;
+ 
+-	if (!annibale_platform_is_annibale()) {
++	if (!annibale_gpu_platform_ok()) {
+ 		return false;
+ 	}
+ 	if (!adreno8_gpu_recover_enabled || recover_busy || recover_terminal) {
+@@ -385,7 +387,7 @@ annibale_gpu_recover(void)
+ void
+ annibale_gpu_stop(void)
+ {
+-	if (!annibale_platform_is_annibale()) {
++	if (!annibale_gpu_platform_ok()) {
+ 		return;
+ 	}
+ 	if (adreno8_bo_ready()) {
+diff --git a/xnu/files/iokit/Kernel/AnnibaleGPU.cpp b/xnu/files/iokit/Kernel/AnnibaleGPU.cpp
+index 7184459..02d45f4 100644
+--- a/xnu/files/iokit/Kernel/AnnibaleGPU.cpp
++++ b/xnu/files/iokit/Kernel/AnnibaleGPU.cpp
+@@ -1144,7 +1144,7 @@ AnnibaleGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArgumen
+ 		ret = gemClose(r.close.handle);
+ 		break;
+ 	case kAnnibaleGPUWorked:
+-		if (annibale_platform_is_annibale()) {
++		if (true) {   /* lafa: Adreno 840 */
+ 			ret = kIOReturnUnsupported;
+ 			break;
+ 		}
