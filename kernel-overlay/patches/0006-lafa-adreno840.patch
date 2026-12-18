@@ -144,7 +144,7 @@ index 4d87462..29a049d 100644
  	    (adreno8_gmu_log.address & ~0xfff) | ((adreno8_gmu_log.size / 4096 - 1) & 0xff));
  	adreno8_put(&adreno8_gmu, "sys bus config", GMU_SYS_BUS_CONFIG, 1);
 diff --git a/xnu/files/bsd/dev/adreno8/adreno8_gpu.c b/xnu/files/bsd/dev/adreno8/adreno8_gpu.c
-index 991b7db..2e6e9fe 100644
+index 991b7db..9cbba63 100644
 --- a/xnu/files/bsd/dev/adreno8/adreno8_gpu.c
 +++ b/xnu/files/bsd/dev/adreno8/adreno8_gpu.c
 @@ -185,7 +185,7 @@ adreno8_gpu_prepare(void)
@@ -180,6 +180,17 @@ index 991b7db..2e6e9fe 100644
  	/* No LLCC slices are allocated; vendor LLCC helpers return in this case. */
  	for (unsigned pipe = 1; pipe <= 7; pipe++) {
  		if (adreno8_direct_ring && pipe == A8_PIPE_LPAC)
+@@ -864,6 +868,10 @@ adreno8_gpu_scratch_test(void)
+ 	const uint32_t expected = 0x600dc0de;
+ 	if (gpu_state != GPU_UNSECURE)
+ 		return gpu_fail("scratch command order");
++	/* lafa A840: Linux a8xx hw_init writes RB_GC_GMEM_PROTECT again after the zap; 0x12000000 is
++	 * the A840 value (K90 A830's 0x0c000000). */
++	if (!gpu_pipe_write(1, GEN8_RB_GC_GMEM_PROTECT, 0x12000000))
++		return gpu_fail("post-zap GMEM protect");
+ 	uint32_t count = adreno8_pm4_scratch(words, A8_COUNT(words), scratch->gpu_address, expected);
+ 	if (!gpu_raw(words, count, "scratch memory write") ||
+ 	    !adreno8_memory_acquire(scratch, 0, scratch->size))
 diff --git a/xnu/files/bsd/dev/adreno8/adreno8_gpu_private.h b/xnu/files/bsd/dev/adreno8/adreno8_gpu_private.h
 index 0a75854..ebf9b56 100644
 --- a/xnu/files/bsd/dev/adreno8/adreno8_gpu_private.h
