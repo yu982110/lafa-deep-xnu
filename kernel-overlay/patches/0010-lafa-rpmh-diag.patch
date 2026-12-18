@@ -1,7 +1,34 @@
 diff --git a/xnu/files/bsd/dev/annibale/annibale_rpmh.c b/xnu/files/bsd/dev/annibale/annibale_rpmh.c
 --- a/xnu/files/bsd/dev/annibale/annibale_rpmh.c
 +++ b/xnu/files/bsd/dev/annibale/annibale_rpmh.c
-@@ -343,6 +343,14 @@
+@@ -253,16 +253,21 @@
+ 	};
+ 	uint32_t base = RSC_TCS(0);
+ 
+-	if (rpmh_tcs0_started || ((identity >> 8) & 0xffffu) != 0x308u ||
++	uint32_t ver = (identity >> 8) & 0xffffu;
++
++	/* K90 (3.8): UEFI left seven DDR vote commands; lafa SM8850 (4.3): six commands, same shape. */
++	if (rpmh_tcs0_started || (ver != 0x308u && ver != 0x403u) ||
+ 	    status != 1 || control != (TCS_TRIGGER | TCS_ACTIVE_MODE) ||
+-	    enabled != (1u << (sizeof(ddr_addresses) / sizeof(*ddr_addresses))) - 1u ||
++	    enabled == 0 || enabled > 0x7fu || (ver == 0x308u && enabled != 0x7fu) ||
+ 	    rpmh_rd(rsc_va + base + layout->wait) != 0 ||
+ 	    (rpmh_rd(rsc_va + RSC_IRQ_STATUS) & 1u) != 0) {
+ 		return false;
+ 	}
+-	for (unsigned i = 0; i < sizeof(ddr_addresses) / sizeof(*ddr_addresses); i++) {
+-		if (rpmh_rd(rsc_va + base + layout->command + i * layout->stride + 4u) != ddr_addresses[i]) {
+-			return false;
++	if (ver == 0x308u) {
++		for (unsigned i = 0; i < sizeof(ddr_addresses) / sizeof(*ddr_addresses); i++) {
++			if (rpmh_rd(rsc_va + base + layout->command + i * layout->stride + 4u) != ddr_addresses[i]) {
++				return false;
++			}
+ 		}
+ 	}
+ 	return true;
+@@ -343,6 +348,14 @@
  		}
  	}
  	if (slot == RSC_ACTIVE_SLOTS) {
@@ -16,7 +43,7 @@ diff --git a/xnu/files/bsd/dev/annibale/annibale_rpmh.c b/xnu/files/bsd/dev/anni
  		lck_mtx_unlock(&annibale_rpmh_lock);
  		return RPMH_TCS_NOT_SUBMITTED;
  	}
-@@ -352,12 +360,14 @@
+@@ -352,12 +365,14 @@
  	uint32_t control = rpmh_rd(rsc_va + base + layout.control);
  	uint32_t irq = rpmh_rd(rsc_va + RSC_IRQ_STATUS);
  	if (irq_before == UINT32_MAX || irq == UINT32_MAX) {
@@ -31,7 +58,7 @@ diff --git a/xnu/files/bsd/dev/annibale/annibale_rpmh.c b/xnu/files/bsd/dev/anni
  		lck_mtx_unlock(&annibale_rpmh_lock);
  		return RPMH_TCS_NOT_SUBMITTED;
  	}
-@@ -395,6 +405,9 @@
+@@ -395,6 +410,9 @@
  		delay_for_interval(interval_us, NSEC_PER_USEC);
  	}
  	/* The next caller reclaims the slot only after the matching completion. */
