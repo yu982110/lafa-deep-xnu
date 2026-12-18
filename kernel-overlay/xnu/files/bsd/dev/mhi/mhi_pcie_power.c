@@ -505,9 +505,9 @@ pmic_gpio(const struct pmic_gpio *pin, bool set)
 #define GDSC_POWER_UP_COMPLETE  (1u << 16)          /* in the CFG register right after the GDSCR */
 #define GCC_PCIE0_BCR           0x6b000
 #define GCC_PCIE0_PHY_BCR       0x6c01c
-#define GCC_AUX_RCG             0x6b084             /* CMD; CFG follows */
-#define GCC_RCHNG_RCG           0x6b068
-#define GCC_PIPE_MUX            0x6b080             /* [1:0] 0: the PHY's pipe clock */
+#define GCC_AUX_RCG             0x6b094             /* lafa gcc-canoe: gcc_pcie_0_aux_clk_src cmd_rcgr (cfg +4) */
+#define GCC_RCHNG_RCG           0x6b078             /* lafa: gcc_pcie_0_phy_rchng_clk_src cmd_rcgr */
+#define GCC_PIPE_MUX            0x6b090             /* lafa: gcc_pcie_0_pipe_clk_src; [1:0] 0: the PHY's pipe clock */
 #define RCG_UPDATE              (1u << 0)
 #define RCG_ROOT_EN             (1u << 1)
 #define RCG_ROOT_OFF            (1u << 31)
@@ -616,22 +616,26 @@ parf_setup(void)
 #define PHY_SW_RESET            0x1400
 #define PHY_START_CONTROL       0x1444
 #define PHY_PCS_STATUS1         0x414
-#define PHY_PHYSTATUS           (1u << 6)
+#define PHY_PHYSTATUS           (1u << 7)           /* lafa qcom,phy-status-bit = 7 */
 
 static bool
 phy_start(void)
 {
 	vm_offset_t g = w->gcc;
 
+	/* vendor pcie_phy_init order: power the PHY down (qcom,phy-power-down-offset 0x440 = 3), the sequence (its
+	 * last two entries are SW_RESET = 0 and START_CONTROL = 3), wait ~1 ms, then the pipe clock, then poll. */
+	wr(w->phy + 0x440, 3);
 	for (unsigned i = 0; i < sizeof(pcie0_phy_sequence) / sizeof(pcie0_phy_sequence[0]); i++) {
 		wr(w->phy + pcie0_phy_sequence[i][0], pcie0_phy_sequence[i][1]);
 	}
-	wr(g + GCC_PIPE_MUX, rd(g + GCC_PIPE_MUX) & ~3u);
-	wr(g + GCC_BRANCH_VOTE, rd(g + GCC_BRANCH_VOTE) | (1u << 4));
 	wr(w->phy + PHY_SW_RESET, 0);
 	wr(w->phy + PHY_START_CONTROL, 3);
-	sleep_us(1200);
-	if (!poll(w->phy + PHY_PCS_STATUS1, PHY_PHYSTATUS, 0, 200, 10000, "the PHY's PHYSTATUS clearing")) {
+	sleep_us(1000);
+	wr(g + GCC_PIPE_MUX, rd(g + GCC_PIPE_MUX) & ~3u);
+	wr(g + GCC_BRANCH_VOTE, rd(g + GCC_BRANCH_VOTE) | (1u << 4));
+	sleep_us(200);
+	if (!poll(w->phy + PHY_PCS_STATUS1, PHY_PHYSTATUS, 0, 200, 1000, "the PHY's PHYSTATUS clearing")) {
 		return false;
 	}
 	printf("pcie: power: PHY started (%u writes), pipe clock %s\n",
@@ -673,9 +677,11 @@ bool
 mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 {
 	uint32_t found[sizeof(supplies) / sizeof(supplies[0])], xo, ltssm = 0xff;
+	uint32_t stop = 0;
 	bool up = false;
 
 	w = windows;
+	(void)PE_parse_boot_argn("pcie_pwr_stop", &stop, sizeof(stop));
 	rsc = ml_io_map(RSC_PHYS, RSC_SIZE);
 	cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);
 	tcsr = ml_io_map(TCSR_CLKREF_PHYS, 0x1000);
@@ -708,15 +714,35 @@ mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 	if (!supplies_on(found, xo)) {
 		return false;
 	}
+	if (stop == 1) {
+		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
+		return false;
+	}
 	mhi_pcie_pause("D: power domains and clocks");
 	if (!clocks_on()) {
 		return false;
 	}
+	if (stop == 2) {
+		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
+		return false;
+	}
 	mhi_pcie_pause("E, F: resets, then the controller's glue");
 	resets_pulse();
+	if (stop == 3) {
+		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
+		return false;
+	}
 	parf_setup();
+	if (stop == 4) {
+		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
+		return false;
+	}
 	mhi_pcie_pause("G: the PHY");
 	if (!phy_start()) {
+		return false;
+	}
+	if (stop == 5) {
+		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
 		return false;
 	}
 
@@ -728,10 +754,22 @@ mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 	wr(PIN_CTL(PIN_WAKE), CTL_IN_PULL_UP);
 	printf("pcie: power: the card's enable is high; sw-ctrl pins read %u %u\n",
 	    rd(PIN_IO(18)) & 1, rd(PIN_IO(19)) & 1);
+	if (stop == 7) {
+		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
+		return false;
+	}
 	root_port_setup();
+	if (stop == 6) {
+		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
+		return false;
+	}
 	delay_for_interval(50, NSEC_PER_MSEC);              /* 100 ms from the enable to PERST (PCIE_T_PVPERL_MS) */
 
 	wr(PIN_IO(PIN_PERST), PIN_IO_OUT_HIGH);
+	if (stop == 8) {
+		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
+		return false;
+	}
 	sleep_us(1000);
 	wr(w->parf + PARF_LTSSM, rd(w->parf + PARF_LTSSM) | LTSSM_EN);
 	for (unsigned i = 0; i < 10 && !up; i++) {
