@@ -1,0 +1,65 @@
+diff --git a/xnuloader/ui_font_private.h b/xnuloader/ui_font_private.h
+index 0f3be21..cdb73c9 100644
+--- a/xnuloader/ui_font_private.h
++++ b/xnuloader/ui_font_private.h
+@@ -681,7 +681,6 @@ ui_draw_boot_console(const char *src, uint32_t slen)
+ 		int tn = 0;
+ 		ui_boot_trim_line(src + ls, (int)(end - ls), &ts, &tn);
+ 		if (tn > 0) {
+-			if (tn > maxc) tn = maxc;
+ 			if (count == 0 || tn != line_lens[count - 1] || memcmp(ts, line_ptrs[count - 1], (size_t)tn) != 0) {
+ 				line_ptrs[count] = ts;
+ 				line_lens[count] = tn;
+@@ -691,18 +690,41 @@ ui_draw_boot_console(const char *src, uint32_t slen)
+ 		end = ls;
+ 	}
+ 
+-	for (int r = 0; r < max_lines; r++) {
+-		int y = body_y + r * step;
+-		ui_fill(card_x + 16, y, card_w - 32, step, UI_TERM_BG);
+-		if (r < count) {
+-			int idx = count - 1 - r;
+-			const char *ls = line_ptrs[idx];
+-			int ln = line_lens[idx];
+-			uint32_t col = (r >= count - 3) ? UI_TEXT_PRI : UI_TEXT_SEC;
+-			if (ln >= 6 && ls[0] == '[' && ls[2] == 'o' && ls[3] == 'k') {
+-				col = UI_GREEN;
++	{
++		const char *seg_p[96];
++		int seg_l[96];
++		int seg_n = 0;
++
++		for (int i = count - 1; i >= 0; i--) {
++			const char *ls = line_ptrs[i];
++			int ln = line_lens[i];
++
++			while (ln > 0 && seg_n < 96) {
++				int take = ln > maxc ? maxc : ln;
++
++				seg_p[seg_n] = ls;
++				seg_l[seg_n] = take;
++				seg_n++;
++				ls += take;
++				ln -= take;
++			}
++		}
++		int visible = seg_n < max_lines ? seg_n : max_lines;
++		int first = seg_n - visible;
++
++		for (int r = 0; r < max_lines; r++) {
++			int y = body_y + r * step;
++			ui_fill(card_x + 16, y, card_w - 32, step, UI_TERM_BG);
++			if (r < visible) {
++				const char *ls = seg_p[first + r];
++				int ln = seg_l[first + r];
++				uint32_t col = (r >= visible - 3) ? UI_TEXT_PRI : UI_TEXT_SEC;
++
++				if (ln >= 6 && ls[0] == '[' && ls[2] == 'o' && ls[3] == 'k') {
++					col = UI_GREEN;
++				}
++				ui_draw_text_ex(card_x + 28, y + 6, ls, 2, ln, col, UI_TERM_BG, 1, r >= visible - 2 ? 1 : 0);
+ 			}
+-			ui_draw_text_ex(card_x + 28, y + 6, ls, 2, ln, col, UI_TERM_BG, 1, r >= count - 2 ? 1 : 0);
+ 		}
+ 	}
+ }
