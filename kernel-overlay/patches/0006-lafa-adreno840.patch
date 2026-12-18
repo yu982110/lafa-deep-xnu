@@ -393,7 +393,7 @@ index 0a75854..ebf9b56 100644
  
  static const struct a8_reg_pair a8_ao_hwcg[] = {
 diff --git a/xnu/files/bsd/dev/adreno8/adreno8_hfi.c b/xnu/files/bsd/dev/adreno8/adreno8_hfi.c
-index 88765fa..cd1b04b 100644
+index 88765fa..ab09c8b 100644
 --- a/xnu/files/bsd/dev/adreno8/adreno8_hfi.c
 +++ b/xnu/files/bsd/dev/adreno8/adreno8_hfi.c
 @@ -514,7 +514,7 @@ adreno8_fill_votes(void)
@@ -426,6 +426,19 @@ index 88765fa..cd1b04b 100644
  		tbl[at++] = adreno8_cx_votes[i];
  		tbl[at++] = adreno8_gmu_hz[i] / 1000;
  	}
+@@ -782,7 +782,11 @@ adreno8_speed_tick(void)
+ 	if (adreno8_speed_limit == 0) {
+ 		adreno8_speed_limit = adreno8_speed_asked;
+ 	}
+-	if (!annibale_gpu_temperature(&tenths) || tenths >= SPEED_CUT_TENTHS) {
++	if (!annibale_gpu_temperature(&tenths)) {
++		/* lafa: the tsens block is not mapped (annibale_cpufreq is SM8750-shaped), so there
++		 * is no GPU reading to cap against; leave the limit at the asked speed instead of
++		 * pinning the GPU to 160 MHz. K90 has the reading and keeps its thermal limits. */
++	} else if (tenths >= SPEED_CUT_TENTHS) {
+ 		adreno8_speed_limit = 1;
+ 		adreno8_speed_cool_ticks = 0;
+ 	} else if (tenths >= SPEED_HOT_TENTHS) {
 diff --git a/xnu/files/bsd/dev/adreno8/adreno8_private.h b/xnu/files/bsd/dev/adreno8/adreno8_private.h
 index 2cc71dc..ff7be6c 100644
 --- a/xnu/files/bsd/dev/adreno8/adreno8_private.h
