@@ -1,0 +1,33 @@
+name: build lafa xnuloader (boot menu keys)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "loader-overlay/**"
+      - ".github/workflows/build-loader.yml"
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: build loader
+        run: |
+          set -e
+          git init -q k
+          git -C k remote add origin https://github.com/iola1999/hackios-xnu-kernel.git
+          git -C k fetch -q --depth 1 origin 7a5f113838d48cbfb7b39284238eff1dfbd7651c
+          git -C k checkout -q FETCH_HEAD
+          git -C k apply "$GITHUB_WORKSPACE/loader-overlay/0008-lafa-boot-menu-keys.patch"
+          cd k/xnuloader
+          export BUILD_ID=7a5f113838d48cbfb7b39284238eff1dfbd7651c LOADER_VERSION=lafa0.9 EXTRA_CFLAGS=-DDIRECT_PHONE_PLAT
+          clang --version
+          bash build.sh
+          cp loader-phone.efi "$GITHUB_WORKSPACE/loader-phone.efi"
+          shasum -a 256 loader-phone.efi "$GITHUB_WORKSPACE/loader-phone.efi"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lafa-loader
+          path: loader-phone.efi
