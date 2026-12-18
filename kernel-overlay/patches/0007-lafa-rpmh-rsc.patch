@@ -1,7 +1,7 @@
 diff --git a/xnu/files/bsd/dev/annibale/annibale_rpmh.c b/xnu/files/bsd/dev/annibale/annibale_rpmh.c
 --- a/xnu/files/bsd/dev/annibale/annibale_rpmh.c
 +++ b/xnu/files/bsd/dev/annibale/annibale_rpmh.c
-@@ -15,7 +15,7 @@
+@@ -16,6 +16,6 @@
  #define CMD_DB_PHYS         0x81c60000UL
  #define CMD_DB_SIZE         0x00020000UL
 -#define RSC_PHYS            0x16520000UL
