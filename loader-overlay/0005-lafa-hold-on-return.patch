@@ -1,0 +1,19 @@
+diff --git a/xnuloader/loader_06_usb_entry.inc b/xnuloader/loader_06_usb_entry.inc
+index ec5a8b8..c965115 100644
+--- a/xnuloader/loader_06_usb_entry.inc
++++ b/xnuloader/loader_06_usb_entry.inc
+@@ -1197,8 +1197,12 @@ efi_main(efi_handle image, efi_system_table *st)
+ 		 * iOS runs, or after it returns, is never enumerated. With no computer, nobody can reach
+ 		 * the fallback; restart into the boot menu instead of waiting out its two minutes. */
+ 		if (!usb_connected) {
+-			print("boot fallback: no computer on USB: restarting\n");
+-			reboot();
++			/* lafa: the USB gadget does not come up; hold the screen so the kernel
++			 * console (panic log) stays readable instead of rebooting into Android. */
++			print("boot fallback: no computer on USB: holding the screen\n");
++			for (;;) {
++				__asm__ volatile("wfe");
++			}
+ 		}
+ 		boot_fallback_stay = kernel_return_intent == LOADER_INTENT_GESTURE;
+ 		boot_fallback_enter();
