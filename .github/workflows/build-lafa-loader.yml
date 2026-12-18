@@ -35,8 +35,12 @@ jobs:
           brew install llvm
           LLVM="$(brew --prefix llvm)/bin"
           echo "$LLVM" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/bin"
+          printf "#!/bin/sh\nexec \"%s/lld\" -flavor link \"\$@\"\n" "$LLVM" > "$HOME/bin/lld-link"
+          chmod +x "$HOME/bin/lld-link"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
           "$LLVM/clang" --version
-          "$LLVM/lld-link" --version 2>&1 | head -2 || true
+          "$HOME/bin/lld-link" --version 2>&1 | head -2 || true
 
       - name: build loader
         working-directory: k
