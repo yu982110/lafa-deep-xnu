@@ -43,7 +43,10 @@ jobs:
             git clone -q --depth 1 -b "$K90_BRANCH" "$K90_REPO" k
           fi
           git -C k rev-parse HEAD
-          if [ "${{ inputs.overlay || '1' }}" = "1" ] && [ -d kernel-overlay ]; then cp -a kernel-overlay/. k/; fi
+          if [ "${{ inputs.overlay || '1' }}" = "1" ] && [ -d kernel-overlay ]; then
+            cp -a kernel-overlay/. k/
+            (cd k && bash apply.sh)
+          fi
           ls k/common/devices/ | head
 
       - name: toolchain
