@@ -141,11 +141,11 @@ wr(vm_offset_t address, uint32_t value)
 #define PARF_SIZE                 0x003000UL
 #define PHY_PHYS                  0x01c06000UL      /* "phy", 0x2000 */
 #define PHY_SIZE                  0x002000UL
-#define DM_CORE_PHYS              0x40000000UL      /* "dm_core" 0xf1d, "elbi" 0xa8, "iatu" at +0x1000 for 0x1000 */
-#define DM_CORE_SIZE              0x002000UL        /* one mapping covers all three */
-#define IATU_OFF                  0x00001000UL
-#define CONF_PHYS                 0x40100000UL      /* "conf": the window config accesses go through */
-#define CONF_SIZE                 0x0001000UL       /* the vendor's remapped window is 4 KiB (pci-msm.c 3619) */
+#define DM_CORE_PHYS              0x400000000UL     /* lafa: "dm_core" is <0x04 0x00> = 0x4_00000000, 0x10000000; elbi at +0xf20 */
+#define DM_CORE_SIZE              0x10001000UL      /* one mapping covers dm_core, elbi and iatu (+0x10000000) */
+#define IATU_OFF                  0x10000000UL      /* lafa "iatu" = <0x04 0x10000000> = 0x4_10000000, 0x1000 */
+#define CONF_PHYS                 0x400100000UL     /* lafa has no "conf" reg: ECAM bus 1 = dm_core + 0x100000 (pci-msm.c: cfg0_ecam_base = dbi->start + SZ_1M) */
+#define CONF_SIZE                 0x0001000UL       /* 4 KiB of the bus-1 ECAM window */
 #define PCIE_SM_PHYS              0x01d07000UL      /* "pcie_sm", 0x7000 */
 #define PCIE_SM_SIZE              0x0007000UL
 #define GCC_PHYS                  0x00100000UL      /* clock-controller@100000 (device tree line 18520) */
@@ -215,6 +215,7 @@ static const struct { uint32_t offset; const char *name; } pcie0_clocks[] = {
 #define IATU_LTAR(n)              (IATU_REGION(n) + 0x14)
 #define IATU_UTAR(n)              (IATU_REGION(n) + 0x18)
 #define IATU_ENABLE               (1u << 31)
+#define IATU_CFG_SHIFT_MODE       (1u << 28)        /* pci-msm.c PCIE_ATU_CFG_SHIFT_MODE */
 #define IATU_TYPE_CFG0            0x04              /* type 0 config, the device on the link (line 184) */
 #define IATU_TYPE_CFG1            0x05              /* type 1 config, across a bridge (line 185) */
 #define BDF(bus, devfn)           ((uint32_t)(bus) << 24 | (uint32_t)(devfn) << 16)     /* pci-msm.c 307 */
@@ -565,11 +566,14 @@ config_window(void)
 	uint32_t want[7] = { 0 };
 	unsigned secondary = (rd(dm_core + 0x18) >> 8) & 0xff;
 
+	/* lafa vendor msm_pcie_iatu_config_shift(): CFG0 with CFG_SHIFT_MODE, LBAR/UBAR = ECAM base, LAR = base + 1 MiB - 1.
+	 * The bus/dev/fn come from the host address (CFG_SHIFT_MODE), so no target/BDF register is written. */
 	want[0] = secondary <= 1 ? IATU_TYPE_CFG0 : IATU_TYPE_CFG1;
-	want[1] = IATU_ENABLE;                                /* the vendor enables what it programs, line 3601 */
-	want[2] = CONF_PHYS;
-	want[4] = CONF_PHYS + 0xfff;                          /* 4 KiB, pci-msm.c 3619 */
-	want[5] = BDF(secondary != 0 ? secondary : 1, 0);
+	want[1] = IATU_ENABLE | IATU_CFG_SHIFT_MODE;
+	want[2] = (uint32_t)CONF_PHYS;                        /* 0x00100000: bus 1 ECAM */
+	want[3] = (uint32_t)(CONF_PHYS >> 32);                /* 0x4 */
+	want[4] = (uint32_t)(CONF_PHYS + 0xfffffu);           /* 0x001fffff: 1 MiB */
+	(void)BDF(secondary != 0 ? secondary : 1, 0);
 	region0_write(dm_core + IATU_OFF, want);
 }
 
