@@ -21,10 +21,10 @@ index 9ca0504..0cde31e 100644
  	annibale_bt_probe_init();
 diff --git a/xnu/files/bsd/dev/annibale/annibale_lafa_touch.c b/xnu/files/bsd/dev/annibale/annibale_lafa_touch.c
 new file mode 100644
-index 0000000..162ef6a
+index 0000000..3896430
 --- /dev/null
 +++ b/xnu/files/bsd/dev/annibale/annibale_lafa_touch.c
-@@ -0,0 +1,1719 @@
+@@ -0,0 +1,1723 @@
 +/*
 + * LAFA (realme GT8 Pro, SM8850) main screen touch: Synaptics S3910 speaking
 + * TouchComm (v1 or v2, detected) over SPI on QUPv3 wrapper 4 SE0 (0x01a80000),
@@ -76,21 +76,25 @@ index 0000000..162ef6a
 +extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 +extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
 +extern kern_return_t thread_terminate(thread_t);
-+/* lafa: K90 userland input26-service consumes /dev/annibale-touch (annibale_input.c). */
++/* lafa: K90 userland input26-service consumes /dev/annibale-touch (annibale_input.c)
++ * and expects coordinates normalised to 0..65535 like annibale_goodix posts. */
 +static uint8_t  lafa_touch_down[32];
 +static uint32_t lafa_touch_lx[32], lafa_touch_ly[32];
 +static void
 +sweet_hid_touch(int finger, int down, int x, int y)
 +{
++	uint32_t nx, ny;
 +	if (finger < 0 || finger >= 32) {
 +		return;
 +	}
++	nx = x <= 0 ? 0 : ((uint32_t)x >= 1440 ? 65535u : (uint32_t)x * 65535u / 1440u);
++	ny = y <= 0 ? 0 : ((uint32_t)y >= 3136 ? 65535u : (uint32_t)y * 65535u / 3136u);
 +	if (down) {
 +		annibale_touch_post(lafa_touch_down[finger] ? ANNIBALE_TOUCH_MOVE : ANNIBALE_TOUCH_DOWN,
-+		    (uint32_t)finger, (uint32_t)x, (uint32_t)y);
++		    (uint32_t)finger, nx, ny);
 +		lafa_touch_down[finger] = 1;
-+		lafa_touch_lx[finger] = (uint32_t)x;
-+		lafa_touch_ly[finger] = (uint32_t)y;
++		lafa_touch_lx[finger] = nx;
++		lafa_touch_ly[finger] = ny;
 +	} else if (lafa_touch_down[finger]) {
 +		annibale_touch_post(ANNIBALE_TOUCH_UP, (uint32_t)finger, lafa_touch_lx[finger], lafa_touch_ly[finger]);
 +		lafa_touch_down[finger] = 0;
