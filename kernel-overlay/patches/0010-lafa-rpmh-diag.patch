@@ -1,15 +1,6 @@
 diff --git a/xnu/files/bsd/dev/annibale/annibale_rpmh.c b/xnu/files/bsd/dev/annibale/annibale_rpmh.c
 --- a/xnu/files/bsd/dev/annibale/annibale_rpmh.c
 +++ b/xnu/files/bsd/dev/annibale/annibale_rpmh.c
-@@ -15,7 +15,7 @@
- 
- #define CMD_DB_PHYS         0x81c60000UL
- #define CMD_DB_SIZE         0x00020000UL
--#define RSC_PHYS            0x16520000UL
-+#define RSC_PHYS            0x18920000UL
- #define RSC_SIZE            0x00010000UL
- #define RSC_TCS_BASE        0x0d00u
- #define RSC_IRQ_ENABLE      (RSC_TCS_BASE + 0x00u)
 @@ -343,6 +343,14 @@
  		}
  	}
