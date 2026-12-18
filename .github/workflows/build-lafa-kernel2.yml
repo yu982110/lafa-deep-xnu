@@ -54,9 +54,11 @@ jobs:
           set -e
           brew install make unifdef
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-          export PATH="$PATH:$(brew --prefix make)/libexec/gnubin"
-          echo "install -> $(which install)"
-          echo "gmake -> $(which gmake)"
+          mkdir -p "$HOME/bin"
+          printf "#!/bin/sh\nexec /usr/sbin/sysctl -n hw.ncpu\n" > "$HOME/bin/nproc"
+          chmod +x "$HOME/bin/nproc"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "install -> $(which install)"; echo "gmake -> $(which gmake)"; echo "nproc -> $("$HOME/bin/nproc")"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
           df -h /
