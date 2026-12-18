@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: xcode-27-xlarge
     timeout-minutes: 150
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
