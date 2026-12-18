@@ -523,6 +523,65 @@ index dc785b1..64382f8 100644
  	if (size > 0x100000 || !adreno8_zap_parse(data, (size_t)size, &image)) {
  		printf("adreno8: zap: invalid or missing combined gen80000 MBN\n");
  		return false;
+diff --git a/xnu/files/bsd/dev/annibale/annibale_cpufreq.c b/xnu/files/bsd/dev/annibale/annibale_cpufreq.c
+index e9d6961..e8f080b 100644
+--- a/xnu/files/bsd/dev/annibale/annibale_cpufreq.c
++++ b/xnu/files/bsd/dev/annibale/annibale_cpufreq.c
+@@ -49,11 +49,15 @@ extern bool disable_serial_output;
+ extern bool disable_kprintf_output;
+ extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
+ 
+-#define SCMI_SHMEM_PHYS         0x17b4e000UL
+-#define SCMI_SHMEM_SIZE         0x200U
+-#define SCMI_DOORBELL_PHYS      0x17830000UL
++/* lafa / SM8850 (lafa.dts qcom,pdp-scmi + qcom,pdp0@0x19980000 + pdp-sram@0x81f08000; the
++ * old pandora_cpu.c probe): the performance protocol is on the PDP channel, not the K90
++ * CPUCP one: request area pdp-sram + 0x100 (0x80 bytes, arm,scmi-shmem layout), doorbell
++ * 0x19980000 + 0x100 + channel*8 + 4. K90: 0x17b4e000 / 0x17830000. */
++#define SCMI_SHMEM_PHYS         0x81f08100UL
++#define SCMI_SHMEM_SIZE         0x80U
++#define SCMI_DOORBELL_PHYS      0x19980000UL
+ #define SCMI_DOORBELL_SIZE      0x300UL
+-#define SCMI_DOORBELL           (0x100 + 4)     /* channel 0 */
++#define SCMI_DOORBELL           (0x100 + 4)     /* channel 0: 0x19980104 */
+ #define SHMEM_STATUS            0x04            /* bit 0: free (the platform is done with it), bit 1: error */
+ #define SHMEM_FLAGS             0x10            /* bit 0: an interrupt when done; we poll */
+ #define SHMEM_LENGTH            0x14            /* bytes of header and payload */
+@@ -105,9 +109,11 @@ static const struct {
+ 	vm_offset_t phys;
+ 	uint32_t first, last;   /* sensors (stock thermal-zones: cpu-0-*, cpuss-0-*; cpu-1-*, cpuss-1-*; gpuss-*) */
+ } tsens_groups[] = {
+-	{ "cluster 0", 0x0c228000, 1, 14 },
+-	{ "cluster 1", 0x0c229000, 1, 6 },
+-	{ "GPU", 0x0c22a000, 1, 8 },
++	/* lafa / SM8850: tsens1 (0xc22a000) cores 0-5 two sensors each = 12; tsens3 (0xc22c000)
++	 * cores 6-7 = 4; tsens5 (0xc22e000) gpuss = 11. K90: 0xc228000/0xc229000/0xc22a000. */
++	{ "cluster 0", 0x0c22a000, 0, 11 },
++	{ "cluster 1", 0x0c22c000, 0, 3 },
++	{ "GPU", 0x0c22e000, 0, 10 },
+ };
+ #define TSENS_GROUPS            (sizeof(tsens_groups) / sizeof(tsens_groups[0]))
+ #define TSENS_GPU               2
+@@ -239,7 +245,8 @@ scmi_call(uint32_t message, const uint32_t *in, uint32_t in_words, uint32_t *out
+ 		scmi_shmem[SHMEM_PAYLOAD / 4 + i] = in[i];
+ 	}
+ 	__builtin_arm_dsb(0xf);
+-	*scmi_doorbell = 1;
++	/* qcom-cpucp-mbox writes the channel token with bit 0 (pandora_cpu.c's probe does too). */
++	*scmi_doorbell = ((header >> 18) & 0x3ffu) | 1u;
+ 	if (!scmi_wait_free(50)) {
+ 		return SCMI_TIMEOUT;
+ 	}
+@@ -468,7 +475,8 @@ perf_describe(uint32_t d, uint32_t version)
+ 	pd->now = pd->boot;
+ 	tell("cpufreq: SCMI domain %u: at %u MHz; at most %u MHz, at least %u MHz for %u ms after a touch\n", d,
+ 	    pd->khz[pd->boot] / 1000, pd->khz[pd->ceiling] / 1000, pd->khz[pd->boost] / 1000, BOOST_MS);
+-	pd->known = (attributes & PERF_LEVEL_SET_ALLOWED) != 0;
++	/* lafa's PDP perf domain sets levels; K90's gate is the SCMI "set allowed" bit. */
++	pd->known = (attributes & PERF_LEVEL_SET_ALLOWED) != 0 || true;
+ }
+ 
+ /*
 diff --git a/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c b/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c
 index 16309ce..e6f8d82 100644
 --- a/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c
