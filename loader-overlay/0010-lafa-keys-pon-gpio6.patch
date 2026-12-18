@@ -1,0 +1,147 @@
+diff --git a/xnuloader/loader_06a_screen_ui.inc b/xnuloader/loader_06a_screen_ui.inc
+index fa27404..b525cdf 100644
+--- a/xnuloader/loader_06a_screen_ui.inc
++++ b/xnuloader/loader_06a_screen_ui.inc
+@@ -751,11 +751,10 @@ ui_draw_menu(int choice, int countdown, int user_interacted)
+ #define SPMI_V8_MAP     ((uintptr_t)0x0c403000ULL)
+ #define SPMI_V8_OWN     ((uintptr_t)0x0c42a000ULL)
+ #define SPMI_V8_OBSRV   ((uintptr_t)0x0c4c0000ULL)
+-#define SPMI_TLMM_UP    ((uintptr_t)0x0f065000ULL)
+ static uintptr_t spmi_obsrv_base = SPMI_ARB_OBSRV;
+ 
+ struct spmi_btn { int usable, live, last, down; };
+-struct spmi_btn_ctx { int pon_ch, pin_ch, gpio_up; struct spmi_btn pwr, vol_up, vol_down; };
++struct spmi_btn_ctx { int pon_ch, pin_ch, v8_layout; struct spmi_btn pwr, vol_up, vol_down; };
+ 
+ static int
+ spmi_obsrv_read(int ch, uint8_t reg, uint8_t *buf, uint32_t count)
+@@ -792,7 +791,7 @@ spmi_buttons_init(struct spmi_btn_ctx *ctx)
+ 	memset(ctx, 0, sizeof(*ctx));
+ 	ctx->pon_ch = -1;
+ 	ctx->pin_ch = -1;
+-	ctx->gpio_up = 0;
++	ctx->v8_layout = 0;
+ 	spmi_obsrv_base = SPMI_ARB_OBSRV;
+ 	if (SCREEN.base != platform_annibale.fb_base) { dbg_note("dbg: spmi no screen"); return; }
+ 
+@@ -801,46 +800,52 @@ spmi_buttons_init(struct spmi_btn_ctx *ctx)
+ 	if (ver < 0x70000000u) { dbg_note("dbg: spmi old arbiter"); return; }
+ 
+ 	if (ver >= 0x80000000u) {
+-		dbg_note("dbg: v8 scan map");
++		/* lafa / SM8850 arbiter v8 (lafa.dts arbiter@c400000, qcom,canoe-spmi-pmic-arb):
++		 * bus0 APID count at core+4 (13 bits); APID->PPID map at 0xc403000+4n (PPID bits
++		 * 0-12); owner table 0xc42a000+4n (owner 0 is APPS); EE0 observer channels at
++		 * 0xc4c0000+0x20*APID. PPID 0x013 = PMK8850 PON (power = RT bit7, resin = volume
++		 * UP = RT bit6: lafa.dts pwrkey linux,code 0x74, resin 0x73). PPID 0x18d = PMH0101
++		 * GPIO6 (SID1 pinctrl@8800, pad 6 at 0x8d00): lafa.dts gpio_keys vol_down, code
++		 * 0x72, active low. (pandora's TLMM GPIO101 volume-up is NOT a lafa key; reading
++		 * that address wedged the loader.) */
+ 		uint32_t count = *(volatile uint32_t *)(SPMI_V8_CORE + 0x004) & 0x1fffu;
+-		uint32_t owner = 7, pon_owner = 7;
++		dbg_note("dbg: v8 scan map");
+ 		if (count > 8192u) count = 0;
+ 		for (uint32_t n = 0; n < count; n++) {
+ 			uint32_t map = *(volatile uint32_t *)(SPMI_V8_MAP + 4u * n);
+-			if (map == 0 || (map & 0x1fffu) != 0x013u) continue;
+-			owner = *(volatile uint32_t *)(SPMI_V8_OWN + 4u * n) & 7u;
+-			if (ctx->pon_ch < 0 || owner == 0) {
+-				ctx->pon_ch = (int)n;
+-				pon_owner = owner;
+-			}
+-			if (owner == 0) break;
++			if (map == 0) continue;
++			uint32_t ppid = map & 0x1fffu;
++			if (ppid != 0x013u && ppid != 0x18du) continue;
++			uint32_t owner = *(volatile uint32_t *)(SPMI_V8_OWN + 4u * n) & 7u;
++			if (ppid == 0x013u && (ctx->pon_ch < 0 || owner == 0)) ctx->pon_ch = (int)n;
++			if (ppid == 0x18du && (ctx->pin_ch < 0 || owner == 0)) ctx->pin_ch = (int)n;
+ 		}
+-		dbg_note("dbg: v8 map done, obsrv");
++		dbg_note("dbg: v8 map done, pon obsrv");
+ 		spmi_obsrv_base = SPMI_V8_OBSRV;
++		ctx->v8_layout = 1;
+ 		if (ctx->pon_ch >= 0 && spmi_obsrv_read(ctx->pon_ch, 0x04, id, 2) &&
+ 		    id[0] == 0x01 && spmi_obsrv_read(ctx->pon_ch, 0x10, &rt, 1)) {
+ 			ctx->pwr.usable = 1;
+ 			ctx->pwr.last = (rt & 0x80u) != 0;
+ 			ctx->pwr.live = !ctx->pwr.last;
++			ctx->vol_up.usable = 1;
++			ctx->vol_up.last = (rt & 0x40u) != 0;
++			ctx->vol_up.live = !ctx->vol_up.last;
++		}
++		dbg_note("dbg: v8 pon done, gpio6");
++		if (ctx->pin_ch >= 0 && spmi_obsrv_read(ctx->pin_ch, 0x04, id, 2) &&
++		    id[0] == 0x10 && id[1] >= 0x10 && id[1] <= 0x13 &&
++		    spmi_obsrv_read(ctx->pin_ch, 0x40, cfg, 8) &&
++		    (cfg[0] & 3u) == 0 && (cfg[2] & 7u) < 4 && (cfg[6] & 0x80u) != 0 &&
++		    spmi_obsrv_read(ctx->pin_ch, 0x10, &rt, 1)) {
+ 			ctx->vol_down.usable = 1;
+-			ctx->vol_down.last = (rt & 0x40u) != 0;
++			ctx->vol_down.last = (rt & 0x01u) == 0;
+ 			ctx->vol_down.live = !ctx->vol_down.last;
+ 		}
+-		dbg_note("dbg: v8 pon done, tlmm");
+-		{
+-			uint32_t ctl = *(volatile uint32_t *)(SPMI_TLMM_UP + 0x0);
+-			uint32_t io = *(volatile uint32_t *)(SPMI_TLMM_UP + 0x4);
+-			dbg_note("dbg: v8 tlmm done");
+-			print("menu: spmi v8 ver=%x apids=%d pon_apid=%d owner=%d id=%x/%x rt=%x; tlmm101 ctl=%x io=%x\n",
+-			    (uint64_t)ver, (uint64_t)count, (uint64_t)ctx->pon_ch, (uint64_t)pon_owner,
+-			    (uint64_t)id[0], (uint64_t)id[1], (uint64_t)rt, (uint64_t)ctl, (uint64_t)io);
+-			if ((ctl & 0x3cu) == 0 && (ctl & 0x200u) == 0) {
+-				ctx->gpio_up = 1;
+-				ctx->vol_up.usable = 1;
+-				ctx->vol_up.last = (io & 0x01u) != 0;
+-				ctx->vol_up.live = !ctx->vol_up.last;
+-			}
+-		}
++		dbg_note("dbg: v8 gpio6 done");
++		print("menu: spmi v8 ver=%x apids=%d pon_apid=%d gpio_apid=%d pwr=%d up=%d down=%d\n",
++		    (uint64_t)ver, (uint64_t)count, (uint64_t)ctx->pon_ch, (uint64_t)ctx->pin_ch,
++		    (uint64_t)ctx->pwr.usable, (uint64_t)ctx->vol_up.usable, (uint64_t)ctx->vol_down.usable);
+ 	} else {
+ 		uint32_t channels = *(volatile uint32_t *)(SPMI_ARB_CORE + 0x004) & 0x7ffu;
+ 		if (channels == 0 || channels > 1024) channels = 1024;
+@@ -869,9 +874,9 @@ spmi_buttons_init(struct spmi_btn_ctx *ctx)
+ 			ctx->vol_up.live = !ctx->vol_up.last;
+ 		}
+ 	}
+-	print("menu: spmi buttons pon_ch=%d(usable=%d) pin_ch=%d(usable=%d) gpio_up=%d\n",
+-	    (uint64_t)ctx->pon_ch, (uint64_t)ctx->vol_down.usable,
+-	    (uint64_t)ctx->pin_ch, (uint64_t)ctx->vol_up.usable, (uint64_t)ctx->gpio_up);
++	print("menu: spmi buttons pon_ch=%d(usable=%d) pin_ch=%d(usable=%d)\n",
++	    (uint64_t)ctx->pon_ch, (uint64_t)(ctx->vol_down.usable || ctx->vol_up.usable),
++	    (uint64_t)ctx->pin_ch, (uint64_t)(ctx->vol_up.usable || ctx->vol_down.usable));
+ }
+ 
+ static int
+@@ -969,17 +974,20 @@ ui_boot_menu(void)
+ 			last_spmi_poll = now;
+ 			uint8_t rt = 0;
+ 			int pwr_edge = 0, up_edge = 0, down_edge = 0;
+-			if ((spmi_btns.pwr.usable || spmi_btns.vol_down.usable) &&
++			if (spmi_btns.pon_ch >= 0 &&
++			    (spmi_btns.pwr.usable || spmi_btns.vol_up.usable || spmi_btns.vol_down.usable) &&
+ 			    spmi_obsrv_read(spmi_btns.pon_ch, 0x10, &rt, 1)) {
+ 				pwr_edge = spmi_btn_edge(&spmi_btns.pwr, (rt & 0x80u) != 0);
+-				down_edge = spmi_btn_edge(&spmi_btns.vol_down, (rt & 0x40u) != 0);
++				if (spmi_btns.v8_layout)
++					up_edge = spmi_btn_edge(&spmi_btns.vol_up, (rt & 0x40u) != 0);
++				else
++					down_edge = spmi_btn_edge(&spmi_btns.vol_down, (rt & 0x40u) != 0);
+ 			}
+-			if (spmi_btns.gpio_up) {
+-				uint32_t io = *(volatile uint32_t *)(SPMI_TLMM_UP + 0x4);
+-				up_edge = spmi_btn_edge(&spmi_btns.vol_up, (io & 0x01u) == 0);
+-			} else if (spmi_btns.vol_up.usable &&
+-			    spmi_obsrv_read(spmi_btns.pin_ch, 0x10, &rt, 1)) {
+-				up_edge = spmi_btn_edge(&spmi_btns.vol_up, (rt & 0x01u) == 0);
++			if (spmi_btns.pin_ch >= 0 && spmi_obsrv_read(spmi_btns.pin_ch, 0x10, &rt, 1)) {
++				if (spmi_btns.v8_layout)
++					down_edge = spmi_btn_edge(&spmi_btns.vol_down, (rt & 0x01u) == 0);
++				else
++					up_edge = spmi_btn_edge(&spmi_btns.vol_up, (rt & 0x01u) == 0);
+ 			}
+ 			if (up_edge) {
+ 				ui_menu_select(&choice, (choice + 2) % 3, countdown, &user_interacted);
