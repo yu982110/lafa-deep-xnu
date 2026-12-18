@@ -21,10 +21,10 @@ index 9ca0504..0cde31e 100644
  	annibale_bt_probe_init();
 diff --git a/xnu/files/bsd/dev/annibale/annibale_lafa_touch.c b/xnu/files/bsd/dev/annibale/annibale_lafa_touch.c
 new file mode 100644
-index 0000000..3896430
+index 0000000..9b278ae
 --- /dev/null
 +++ b/xnu/files/bsd/dev/annibale/annibale_lafa_touch.c
-@@ -0,0 +1,1723 @@
+@@ -0,0 +1,1864 @@
 +/*
 + * LAFA (realme GT8 Pro, SM8850) main screen touch: Synaptics S3910 speaking
 + * TouchComm (v1 or v2, detected) over SPI on QUPv3 wrapper 4 SE0 (0x01a80000),
@@ -294,13 +294,152 @@ index 0000000..3896430
 +static void
 +pt_pins_dump(const char *when)
 +{
-+	static const uint8_t pins[] = {48, 49, 50, 51, PT_RESET, PT_AVDD, PT_IRQ};
++	static const uint8_t pins[] = {48, 49, 50, 51, PT_RESET, PT_IRQ};
 +	printf("LAFA TOUCH: pins %s:", when);
 +	for (unsigned i = 0; i < sizeof(pins); i++) {
 +		printf(" %u=%#x/%u", pins[i], pt_rd(pt.tlmm, PT_GPIO(pins[i])),
 +		    pt_rd(pt.tlmm, PT_GPIO(pins[i]) + 4) & 3u);
 +	}
 +	printf("\n");
++}
++
++/* ---- PMH0110 pad 9: the touch panel's AVDD switch (lafa DT: avdd-gpio = <pmh0110_gpios 9 1>).
++ * SPMI arbiter v8 of lafa (qcom,canoe-spmi-pmic-arb): core 0xc400000, chnls 0xc900000,
++ * obsrvr 0xc4c0000, chnl_map 0xc403000; spmi@c426000 owner table 0xc42a000.
++ * Linux spmi-pmic-arb v8: offset rw = 0x200*apid, obs = 0x40000*ee + 0x20*apid;
++ * cmd = (opc<<27)|((reg&0xff)<<4)|(count-1); status bit0 done, bit1 fail, bit2 denied, bit3 dropped. */
++#define PT_ARB_CORE_PA          0x0c400000UL
++#define PT_ARB_MAP_PA           0x0c403000UL
++#define PT_ARB_OWNER_PA         0x0c42a000UL
++#define PT_ARB_CHNLS_PA         0x0c900000UL
++#define PT_ARB_OBS_PA           0x0c4c0000UL
++#define PT_AVDD_PPID            0x390u          /* PMH0110 slave 3, function 0x90 */
++#define PT_AVDD_PAD             0x9000u         /* 0x8800 + (9-1)*0x100 */
++
++static vm_offset_t pt_arb_core, pt_arb_map, pt_arb_owner, pt_arb_chnls, pt_arb_obs;
++static unsigned pt_arb_apid = 0xffffu;
++
++static bool
++pt_avdd_rd(uint8_t reg, uint8_t *out, uint32_t count)
++{
++	vm_offset_t ch = pt_arb_obs;
++	uint32_t d0, d1;
++	pt_wr(ch, 0x00, ((count > 4 ? 1u : 13u) << 27) | ((uint32_t)(reg & 0xffu) << 4) | (count - 1u));
++	for (unsigned i = 0; i < 2000; i++) {
++		uint32_t st = pt_rd(ch, 0x08);
++		if (!(st & 1u)) {
++			delay(1);
++			continue;
++		}
++		if (st & 0x0eu) {
++			printf("LAFA TOUCH: avdd spmi read %#x status %#x\n", reg, st);
++			return false;
++		}
++		d0 = pt_rd(ch, 0x18);
++		d1 = count > 4 ? pt_rd(ch, 0x1c) : 0;
++		for (uint32_t j = 0; j < count; j++) {
++			out[j] = (uint8_t)(((j < 4 ? d0 : d1) >> (8u * (j & 3u))) & 0xffu);
++		}
++		return true;
++	}
++	printf("LAFA TOUCH: avdd spmi read %#x timeout\n", reg);
++	return false;
++}
++
++static bool
++pt_avdd_wr(uint8_t reg, uint8_t val)
++{
++	vm_offset_t ch = pt_arb_chnls;
++	pt_wr(ch, 0x10, (uint32_t)val);
++	pt_wr(ch, 0x00, ((uint32_t)(reg & 0xffu) << 4));    /* EXT_WRITEL, one byte */
++	for (unsigned i = 0; i < 2000; i++) {
++		uint32_t st = pt_rd(ch, 0x08);
++		if (!(st & 1u)) {
++			delay(1);
++			continue;
++		}
++		if (st & 0x0eu) {
++			printf("LAFA TOUCH: avdd spmi write %#x=%#x status %#x\n", reg, val, st);
++			return false;
++		}
++		return true;
++	}
++	printf("LAFA TOUCH: avdd spmi write %#x=%#x timeout\n", reg, val);
++	return false;
++}
++
++static int
++lafa_avdd_on(void)
++{
++	uint32_t ver, count;
++	uint32_t map, owner;
++	uint8_t t[2] = { 0, 0 }, rb[4] = { 0, 0, 0, 0 };
++	bool lv;
++
++	pt_arb_core = ml_io_map(PT_ARB_CORE_PA, 0x3000);
++	pt_arb_map = ml_io_map(PT_ARB_MAP_PA, 0x8000);
++	pt_arb_owner = ml_io_map(PT_ARB_OWNER_PA, 0x8000);
++	if (!pt_arb_core || !pt_arb_map || !pt_arb_owner) {
++		printf("LAFA TOUCH: avdd: cannot map the spmi arbiter\n");
++		return ENOMEM;
++	}
++	ver = pt_rd(pt_arb_core, 0x0);
++	count = pt_rd(pt_arb_core, 0x4) & 0x1fffu;
++	printf("LAFA TOUCH: spmi arbiter version %#x, bus0 channels %u\n", ver, count);
++	if (ver < 0x80000000u) {
++		printf("LAFA TOUCH: avdd: not the v8 arbiter this code knows\n");
++		return ENODEV;
++	}
++	if (count > 8192u) {
++		count = 8192u;
++	}
++	for (unsigned i = 0; i < count; i++) {
++		map = pt_rd(pt_arb_map, 4u * i);
++		if (!map || (map & 0x1fffu) != PT_AVDD_PPID) {
++			continue;
++		}
++		owner = pt_rd(pt_arb_owner, 4u * i) & 7u;
++		printf("LAFA TOUCH: avdd: ppid %#x apid %u map %#x owner %u\n", PT_AVDD_PPID, i, map, owner);
++		if (owner == 0u && pt_arb_apid == 0xffffu) {
++			pt_arb_apid = i;
++		}
++	}
++	if (pt_arb_apid == 0xffffu) {
++		printf("LAFA TOUCH: avdd: no APPS-owned channel for ppid %#x\n", PT_AVDD_PPID);
++		return ENODEV;
++	}
++	pt_arb_chnls = ml_io_map(PT_ARB_CHNLS_PA + 0x200UL * pt_arb_apid, 0x200);
++	pt_arb_obs = ml_io_map(PT_ARB_OBS_PA + 0x20UL * pt_arb_apid, 0x20);
++	if (!pt_arb_chnls || !pt_arb_obs) {
++		printf("LAFA TOUCH: avdd: cannot map spmi channel %u\n", pt_arb_apid);
++		return ENOMEM;
++	}
++	if (!pt_avdd_rd((uint8_t)(PT_AVDD_PAD + 4u), t, 2)) {
++		printf("LAFA TOUCH: avdd: PMH0110 gpio9 type read failed\n");
++		return EIO;
++	}
++	lv = (t[1] >= 0x10u && t[1] <= 0x15u);
++	printf("LAFA TOUCH: PMH0110 gpio9 type %#x subtype %#x (%s)\n", t[0], t[1], lv ? "LV/MV" : "standard");
++	/* pmic_gpio_direction_output(9, 1) with the DT's power-source 1, strength 2, CMOS, pull disabled */
++	pt_avdd_wr((uint8_t)(PT_AVDD_PAD + 0x41u), 0x01);      /* DIG_VIN_CTL: power source 1 */
++	pt_avdd_wr((uint8_t)(PT_AVDD_PAD + 0x42u), 0x05);      /* DIG_PULL_CTL: pull disabled */
++	pt_avdd_wr((uint8_t)(PT_AVDD_PAD + 0x45u), 0x02);      /* DIG_OUT_CTL: CMOS, strength 2 */
++	pt_avdd_wr((uint8_t)(PT_AVDD_PAD + 0x43u), 0x00);      /* DIG_IN_CTL: no dtest */
++	if (lv) {
++		pt_avdd_wr((uint8_t)(PT_AVDD_PAD + 0x40u), 0x01);  /* MODE_CTL: digital output */
++		pt_avdd_wr((uint8_t)(PT_AVDD_PAD + 0x4au), 0x00);  /* LV/MV analog pass-through: atest 1 */
++		pt_avdd_wr((uint8_t)(PT_AVDD_PAD + 0x44u), 0x80);  /* DIG_OUT_SOURCE_CTL: high, normal */
++	} else {
++		pt_avdd_wr((uint8_t)(PT_AVDD_PAD + 0x40u), 0x11);  /* MODE_CTL: output, normal, value 1 */
++	}
++	pt_avdd_wr((uint8_t)(PT_AVDD_PAD + 0x46u), 0x80);      /* EN_CTL: master enable */
++	pt_sleep(5);
++	(void)pt_avdd_rd((uint8_t)(PT_AVDD_PAD + 0x40u), &rb[0], 1);
++	(void)pt_avdd_rd((uint8_t)(PT_AVDD_PAD + 0x44u), &rb[1], 1);
++	(void)pt_avdd_rd((uint8_t)(PT_AVDD_PAD + 0x46u), &rb[2], 1);
++	(void)pt_avdd_rd((uint8_t)(PT_AVDD_PAD + 0x10u), &rb[3], 1);
++	printf("LAFA TOUCH: avdd on: MODE_CTL %#x OUT_SRC %#x EN_CTL %#x RT_STS %#x\n", rb[0], rb[1], rb[2], rb[3]);
++	return 0;
 +}
 +
 +/* ---- clocks and serial engine -------------------------------------------------- */
@@ -827,7 +966,7 @@ index 0000000..3896430
 +	uint32_t magic = pt_rd(rh_db, 4);
 +	printf("LAFA TOUCH: cmd-db version=%#x magic=%#x\n", pt_rd(rh_db, 0), magic);
 +	uint32_t address = 0;
-+	if (magic != RH_DB_MAGIC || rh_lookup("L4B", &address)) {
++	if (magic != RH_DB_MAGIC || rh_lookup("L4B_E0", &address)) {
 +		return ENODEV;
 +	}
 +	uint32_t tcs = RH_TCS_OFF;
@@ -1652,7 +1791,7 @@ index 0000000..3896430
 +	pt_se_dump("before");
 +	if (mask & 2u) {
 +		err = pt_rpmh_vote();
-+		printf("LAFA TOUCH: L4I_E0 vote -> %d\n", err);
++		printf("LAFA TOUCH: L4B_E0 vote -> %d\n", err);
 +	}
 +	if (!(mask & 4u)) {
 +		goto out;
@@ -1668,7 +1807,9 @@ index 0000000..3896430
 +	for (unsigned p = 48; p <= 51; p++) {
 +		pt_gpio(p, 1, 1, 6, -1);
 +	}
-+	pt_gpio(PT_AVDD, 0, 0, 2, 1);
++	if ((err = lafa_avdd_on())) {
++		printf("LAFA TOUCH: avdd on failed %d\n", err);
++	}
 +	pt_sleep(50);
 +	if ((err = pt_ic_start())) {
 +		printf("LAFA TOUCH: TouchComm set-up failed %d\n", err);
