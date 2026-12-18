@@ -1,0 +1,42 @@
+name: build lafa xnuloader (linux clang-18)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "loader-overlay/**"
+      - ".github/workflows/build-loader-linux.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: build loader
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 lld-18
+          git init -q k
+          git -C k remote add origin https://github.com/iola1999/hackios-xnu-kernel.git
+          git -C k fetch -q --depth 1 origin 7a5f113838d48cbfb7b39284238eff1dfbd7651c
+          git -C k checkout -q FETCH_HEAD
+          git -C k apply "$GITHUB_WORKSPACE/loader-overlay/0008-lafa-boot-menu-keys.patch"
+          mkdir -p "$HOME/tc"
+          ln -sf "$(command -v clang-18)" "$HOME/tc/clang"
+          for c in "$(command -v lld-link-18 || true)" /usr/lib/llvm-18/bin/lld-link /usr/lib/llvm-18/bin/lld; do
+            if [ -n "$c" ] && [ -x "$c" ]; then ln -sf "$c" "$HOME/tc/lld-link"; break; fi
+          done
+          export PATH="$HOME/tc:$PATH"
+          clang --version
+          lld-link --version || true
+          cd k/xnuloader
+          export BUILD_ID=7a5f113838d48cbfb7b39284238eff1dfbd7651c LOADER_VERSION=lafa0.9 EXTRA_CFLAGS=-DDIRECT_PHONE_PLAT
+          bash build.sh
+          cp loader-phone.efi "$GITHUB_WORKSPACE/loader-phone.efi"
+          sha256sum loader-phone.efi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lafa-loader-linux
+          path: loader-phone.efi
