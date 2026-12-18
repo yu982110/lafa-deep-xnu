@@ -1,5 +1,5 @@
 diff --git a/xnu/files/bsd/dev/adreno8/adreno8_cx.c b/xnu/files/bsd/dev/adreno8/adreno8_cx.c
-index 4e9e166..30760f1 100644
+index 4e9e166..7e4b808 100644
 --- a/xnu/files/bsd/dev/adreno8/adreno8_cx.c
 +++ b/xnu/files/bsd/dev/adreno8/adreno8_cx.c
 @@ -118,22 +118,25 @@ static struct adreno8_block adreno8_qfprom = { "qfprom", 0x221c8000, 0x1000 };
@@ -80,6 +80,15 @@ index 4e9e166..30760f1 100644
  	uint32_t id = adreno8_get(&rsc, "id", 0);
  	uint32_t major = (id >> 16) & 0xff, minor = (id >> 8) & 0xff;
  	uint32_t solver = adreno8_get(&rsc, "solver config", 4);
+@@ -292,7 +296,7 @@ adreno8_rsc_read(void)
+ 
+ 	printf("adreno8: Apps RSC DRV2 version %u.%u, solver=%u, TCS=%u commands=%u; read-only\n",
+ 	    major, minor, (solver >> 24) & 1, count, ncpt);
+-	if (id == 0 || id == 0xffffffffu || (major != 2 && major != 3) ||
++	if (id == 0 || id == 0xffffffffu || (major < 2 || major > 4) ||
+ 	    config == 0xffffffffu || count < 8 || ncpt == 0 || ncpt > 16) {
+ 		printf("adreno8: Apps RSC layout is not supported by this read-only probe\n");
+ 		return false;
 @@ -328,14 +332,14 @@ adreno8_step_outside(void)
  {
  	uint32_t bin;
