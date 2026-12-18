@@ -1,0 +1,17 @@
+diff --git a/xnu/files/bsd/dev/annibale/annibale_ufshc_rw.inc b/xnu/files/bsd/dev/annibale/annibale_ufshc_rw.inc
+--- a/xnu/files/bsd/dev/annibale/annibale_ufshc_rw.inc
++++ b/xnu/files/bsd/dev/annibale/annibale_ufshc_rw.inc
+@@ -674,9 +674,8 @@
+ 		while ((hc_read(UFSHC_UTRLDBR) & bit) != 0) {
+ 			wait_result_t wr = msleep(&hc_sync_event, &hc_lock, PRIBIO, "ufshc-io", &wait_ts);
+-			if (wr == THREAD_TIMED_OUT) {
+-				us = hc_us_since(started);
+-				if (us > TIMEOUT_MS * 1000ULL) {
+-					break;
+-				}
++			(void)wr;
++			us = hc_us_since(started);
++			if (us > TIMEOUT_MS * 1000ULL) {
++				break;
+ 			}
+ 		}
