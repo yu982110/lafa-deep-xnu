@@ -674,7 +674,7 @@ mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 	printf("pcie: power: A: GPLL0 %s; RSC version %u.%u\n",
 	    (rd(w->gcc + GCC_GPLL0_MODE) & (1u << 31)) ? "locked" : "NOT locked",
 	    rd(rsc) >> 16 & 0xff, rd(rsc) >> 8 & 0xff);
-	if (!(rd(w->gcc + GCC_GPLL0_MODE) & (1u << 31)) || (rd(rsc) >> 16 & 0xff) != 3 || !supplies_found(found, &xo)) {
+	if (!(rd(w->gcc + GCC_GPLL0_MODE) & (1u << 31)) || ((rd(rsc) >> 16 & 0xff) != 3 && (rd(rsc) >> 16 & 0xff) != 4) || !supplies_found(found, &xo)) {
 		return false;
 	}
 	/* lafa: K90's PMK8550 sleep-clock pin read skipped (SM8850 PMIC/SPMI arbiter differs) */
