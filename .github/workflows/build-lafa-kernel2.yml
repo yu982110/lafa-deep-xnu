@@ -52,9 +52,11 @@ jobs:
       - name: toolchain
         run: |
           set -e
-          brew install coreutils make unifdef
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          brew install make unifdef
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          export PATH="$PATH:$(brew --prefix make)/libexec/gnubin"
+          echo "install -> $(which install)"
+          echo "gmake -> $(which gmake)"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
           df -h /
