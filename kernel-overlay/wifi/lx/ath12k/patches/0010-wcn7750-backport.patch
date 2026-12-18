@@ -1,21 +1,15 @@
 diff --git a/core.c b/core.c
-index 4ed608b..93309bd 100644
+index 4ed608b..ee6d62b 100644
 --- a/core.c
 +++ b/core.c
-@@ -11,6 +11,7 @@
- #include <linux/firmware.h>
- #include <linux/of.h>
- #include <linux/of_graph.h>
-+#include <linux/delay.h>
- #include "ahb.h"
- #include "core.h"
- #include "dp_tx.h"
-@@ -812,6 +813,36 @@ int ath12k_core_check_smbios(struct ath12k_base *ab)
+@@ -812,6 +812,38 @@ int ath12k_core_check_smbios(struct ath12k_base *ab)
  	return 0;
  }
  
 +/* QMI server go-away/come-back around the power cycle */
 +#define ATH12K_CAL_RESTART_SETTLE_MS	100
++
++extern void lx_pause_ms(unsigned ms);
 +
 +/* The host restarts the firmware after cold boot calibration. */
 +static void ath12k_core_cal_restart_work(struct work_struct *work)
@@ -29,7 +23,7 @@ index 4ed608b..93309bd 100644
 +
 +	ath12k_hif_power_down(ab, false);
 +
-+	msleep(ATH12K_CAL_RESTART_SETTLE_MS);
++	lx_pause_ms(ATH12K_CAL_RESTART_SETTLE_MS);
 +
 +	ret = ath12k_hif_power_up(ab);
 +	if (ret)
@@ -47,7 +41,7 @@ index 4ed608b..93309bd 100644
  static int ath12k_core_soc_create(struct ath12k_base *ab)
  {
  	int ret;
-@@ -827,6 +858,8 @@ static int ath12k_core_soc_create(struct ath12k_base *ab)
+@@ -827,6 +859,8 @@ static int ath12k_core_soc_create(struct ath12k_base *ab)
  		return ret;
  	}
  
