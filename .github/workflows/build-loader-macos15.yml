@@ -20,6 +20,7 @@ jobs:
           git -C k remote add origin https://github.com/iola1999/hackios-xnu-kernel.git
           git -C k fetch -q --depth 1 origin 7a5f113838d48cbfb7b39284238eff1dfbd7651c
           git -C k checkout -q FETCH_HEAD
+          git -C k apply "$GITHUB_WORKSPACE/kernel-overlay/patches/0002-lafa-loader-platform.patch"
           for p in "$GITHUB_WORKSPACE"/loader-overlay/[0-9]*.patch; do git -C k apply "$p"; done
           cd k/xnuloader
           export BUILD_ID=7a5f113838d48cbfb7b39284238eff1dfbd7651c LOADER_VERSION=lafa0.9 EXTRA_CFLAGS=-DDIRECT_PHONE_PLAT
