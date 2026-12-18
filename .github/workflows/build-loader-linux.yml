@@ -33,7 +33,7 @@ jobs:
           clang --version
           lld-link --version || true
           cd k/xnuloader
-          export BUILD_ID=7a5f113838d48cbfb7b39284238eff1dfbd7651c LOADER_VERSION=lafa0.9 EXTRA_CFLAGS=-DDIRECT_PHONE_PLAT
+          export BUILD_ID=7a5f113838d48cbfb7b39284238eff1dfbd7651c LOADER_VERSION=lafa0.11 EXTRA_CFLAGS=-DDIRECT_PHONE_PLAT -DPHONE_LAFA
           bash build.sh
           cp loader-phone.efi "$GITHUB_WORKSPACE/loader-phone.efi"
           sha256sum loader-phone.efi
