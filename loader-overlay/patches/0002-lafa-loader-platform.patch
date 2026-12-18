@@ -12,18 +12,18 @@ index 05a8986..16ec82d 100644
  		 * reach storage while the kernel may still own it */
  		int64_t status = psci_reset_attempt();
 diff --git a/xnuloader/loader_04_fault_payload_nvram.inc b/xnuloader/loader_04_fault_payload_nvram.inc
-index aed2f8a..df14938 100644
+index aed2f8a..a3098c1 100644
 --- a/xnuloader/loader_04_fault_payload_nvram.inc
 +++ b/xnuloader/loader_04_fault_payload_nvram.inc
-@@ -75,7 +75,7 @@ wdt_arm(void)
- {
+@@ -76,7 +76,7 @@ wdt_arm(void)
  	uint64_t ctl = 0, since = 0;
  
--	if (PLAT != &platform_annibale) {
-+	if (PLAT != PHONE_PLATFORM) {
- 		return; /* SMC is not routed anywhere useful on QEMU virt */
+ 	if (PLAT != &platform_annibale) {
+-		return; /* SMC is not routed anywhere useful on QEMU virt */
++		return; /* lafa: do not arm the virtual watchdog (keep the fault screen) */
  	}
  	uint64_t st = smc_call(VIRT_WDT_STATUS, 0, 0, &ctl, &since);
+ 	uint64_t r_time = smc_call(VIRT_WDT_SET_TIME, WDT_BITE_MS, WDT_BITE_MS, NULL, NULL);
 @@ -111,7 +111,7 @@ exception_handler(int64_t type, uint64_t *ctx)
  	    ctx[EXC_CTX_ESR], ctx[EXC_CTX_FAR], ctx[EXC_CTX_LR], ctx[EXC_CTX_SP], ctx[EXC_CTX_SPSR]);
  	print("loader image base %x (elr offset %x)\n", (uint64_t)(uintptr_t)&__ImageBase,
