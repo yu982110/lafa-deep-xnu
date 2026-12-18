@@ -111,7 +111,7 @@ index 4e9e166..7e4b808 100644
  	adreno8_gx_hz[0] = 0;
  	adreno8_gx_level[0] = 0;                        /* the idling speed the message tables start with (Linux prepends the 0 Hz operating point) */
 diff --git a/xnu/files/bsd/dev/adreno8/adreno8_gmu.c b/xnu/files/bsd/dev/adreno8/adreno8_gmu.c
-index 4d87462..7e2613b 100644
+index 4d87462..29a049d 100644
 --- a/xnu/files/bsd/dev/adreno8/adreno8_gmu.c
 +++ b/xnu/files/bsd/dev/adreno8/adreno8_gmu.c
 @@ -328,7 +328,7 @@ adreno8_read_firmware(void)
@@ -123,6 +123,17 @@ index 4d87462..7e2613b 100644
  	if (!data || bytes > UINT32_MAX || !adreno8_fw_validate(data, (uint32_t)bytes)) {
  		printf("adreno8: %u: missing or invalid gen80000 GMU firmware\n", adreno8_step);
  		return false;
+@@ -344,8 +344,8 @@ static const struct {
+ 	const char *name;
+ 	uint32_t address, size;
+ } adreno8_gmu_fixed[] = {
+-	{ "log",   0x60002000, 0x4000 },        /* where its firmware writes what it has to say (GENERAL_8) */
+-	{ "hfi",   0x60006000, ADRENO8_HFI_ALLOC_BYTES },
++	{ "log",   0x60004000, 0x4000 },        /* lafa A840: dummy 0x60000000..0x60004000 (lafa_gpu.c) */
++	{ "hfi",   0x60008000, ADRENO8_HFI_ALLOC_BYTES },
+ };
+ 
+ /* gen8_hwsched_gmu_memory_init publishes both buffers before CM3 starts.
 @@ -624,7 +624,7 @@ adreno8_step_gmu_start(void)
  	adreno8_put(&adreno8_gmu, "clear log write index", GMU_GENERAL_9, 0);
  	/* annibale's live DT identifies gen8_0_1 (chip ID 0x44050001).
@@ -133,7 +144,7 @@ index 4d87462..7e2613b 100644
  	    (adreno8_gmu_log.address & ~0xfff) | ((adreno8_gmu_log.size / 4096 - 1) & 0xff));
  	adreno8_put(&adreno8_gmu, "sys bus config", GMU_SYS_BUS_CONFIG, 1);
 diff --git a/xnu/files/bsd/dev/adreno8/adreno8_gpu.c b/xnu/files/bsd/dev/adreno8/adreno8_gpu.c
-index 991b7db..63c518b 100644
+index 991b7db..2e6e9fe 100644
 --- a/xnu/files/bsd/dev/adreno8/adreno8_gpu.c
 +++ b/xnu/files/bsd/dev/adreno8/adreno8_gpu.c
 @@ -185,7 +185,7 @@ adreno8_gpu_prepare(void)
@@ -145,6 +156,231 @@ index 991b7db..63c518b 100644
  		return false;
  	powerup = adreno8_gpu_alloc("powerup list", 4096, 4096,
  	    ADRENO8_MEM_READ | ADRENO8_MEM_WRITE | ADRENO8_MEM_PRIV);
+@@ -411,10 +411,11 @@ gpu_register_config(void)
+ 	gpu_write(GEN8_UCHE_CCHE_WRITE_THRU_BASE_HI, 0x1ffff);
+ 	gpu_gmu_write(GMU(GEN8_GMUCX_POWER_COUNTER_SELECT_XOCLK_1), 4);
+ 	/* sun-gpu.dtsi: UBWC 5, min-access-length 32; gen8_0_0 highest_bank_bit 16. */
++	/* lafa A840: UBWC 6.0 (a8xx_set_ubwc_config for kaanapali), highest bank bit 16. */
+ 	if (!gpu_pipe_write(2, GEN8_GRAS_NC_MODE_CNTL, 0x60) ||
+ 	    !gpu_pipe_write(1, GEN8_GRAS_NC_MODE_CNTL, 0x60) ||
+-	    !gpu_pipe_write(1, GEN8_RB_CCU_NC_MODE_CNTL, 6) ||
+-	    !gpu_pipe_write(1, GEN8_RB_CMP_NC_MODE_CNTL, 0x20006) || !gpu_aperture(0))
++	    !gpu_pipe_write(1, GEN8_RB_CCU_NC_MODE_CNTL, 0x46) ||
++	    !gpu_pipe_write(1, GEN8_RB_CMP_NC_MODE_CNTL, 0x28046) || !gpu_aperture(0))
+ 		return false;
+ 	gpu_write(GEN8_SP_NC_MODE_CNTL, 0x26);
+ 	gpu_write(GEN8_TPL1_NC_MODE_CNTL, 6);
+@@ -431,6 +432,9 @@ gpu_register_config(void)
+ 	gpu_gmu_write(GMU(GEN8_GMUCX_POWER_COUNTER_ENABLE), 1);
+ 	if (!gpu_protect())
+ 		return false;
++	/* lafa A840: context switch saves and restores GMEM through this enable. */
++	if (!gpu_pipe_write(1, GEN8_RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE, 1))
++		return false;
+ 	/* No LLCC slices are allocated; vendor LLCC helpers return in this case. */
+ 	for (unsigned pipe = 1; pipe <= 7; pipe++) {
+ 		if (adreno8_direct_ring && pipe == A8_PIPE_LPAC)
+diff --git a/xnu/files/bsd/dev/adreno8/adreno8_gpu_private.h b/xnu/files/bsd/dev/adreno8/adreno8_gpu_private.h
+index 0a75854..ebf9b56 100644
+--- a/xnu/files/bsd/dev/adreno8/adreno8_gpu_private.h
++++ b/xnu/files/bsd/dev/adreno8/adreno8_gpu_private.h
+@@ -192,97 +192,113 @@ struct a8_protect_span { uint32_t reg, start, end, noaccess; };
+ #define A8_GPU_ERROR_MASK (A8_BIT(1) | A8_BIT(6) | A8_BIT(7) | A8_BIT(9) | A8_BIT(22) | A8_BIT(23) | A8_BIT(24) | A8_BIT(25) | A8_BIT(28) | A8_BIT(29))
+ 
+ static const struct a8_reg_value a8_noncontext[] = {
+-	{ GEN8_CP_SMMU_STREAM_ID_LPAC, 0x00000101, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_GRAS_DBG_ECO_CNTL, 0x00000800, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_PC_AUTO_VERTEX_STRIDE, 0x00000001, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_PC_VIS_STREAM_CNTL, 0x10010000, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_PC_CONTEXT_SWITCH_STABILIZE_CNTL_1, 0x00000002, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_PC_CHICKEN_BITS_1, 0x00000003, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_PC_CHICKEN_BITS_2, 0x00000200, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_PC_CHICKEN_BITS_3, 0x00400000, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_PC_CHICKEN_BITS_4, 0x00500050, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_UCHE_GBIF_GX_CONFIG, 0x010240e0, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_RBBM_GBIF_CLIENT_QOS_CNTL, 0x22122212, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_RB_CCU_CNTL, 0x00000068, A8_BIT(A8_PIPE_BR) },
+-	{ GEN8_RB_GC_GMEM_PROTECT, 0x0c000000, A8_BIT(A8_PIPE_BR) },
+-	{ GEN8_RB_RESOLVE_PREFETCH_CNTL, 0x00000007, A8_BIT(A8_PIPE_BR) },
+-	{ GEN8_RB_CMP_DBG_ECO_CNTL, 0x00004000, A8_BIT(A8_PIPE_BR) },
+-	{ GEN8_RBBM_NC_MODE_CNTL, 0x00000001, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_RBBM_SLICE_NC_MODE_CNTL, 0x00000001, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_RBBM_WAIT_IDLE_CLOCKS_CNTL, 0x00000030, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_RBBM_WAIT_IDLE_CLOCKS_CNTL2, 0x00000030, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_RBBM_CGC_P2S_CNTL, 0x00000040, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_SP_PERFCTR_SHADER_MASK, 0x0000003f, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_SP_CHICKEN_BITS_1, A8_BIT(26) | A8_BIT(30), A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_SP_CHICKEN_BITS_2, A8_BIT(22) | A8_BIT(23), A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_SP_CHICKEN_BITS_3, 0x00300000, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_SP_HLSQ_TIMEOUT_THRESHOLD_DP, 0x00000080,  A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_TPL1_DBG_ECO_CNTL, 0x10000000, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_TPL1_DBG_ECO_CNTL1, 0x00000724, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_UCHE_MODE_CNTL, 0x00080000, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_UCHE_CCHE_MODE_CNTL, 0x00001000, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_UCHE_CCHE_CACHE_WAYS, 0x00000800, A8_BIT(A8_PIPE_NONE)},
+-	{ GEN8_UCHE_CACHE_WAYS, 0x00080000, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_UCHE_HW_DBG_CNTL, A8_BIT(8), A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_UCHE_VARB_IDLE_TIMEOUT, 0x00000020, A8_BIT(A8_PIPE_NONE) },
+-	{ GEN8_VFD_DBG_ECO_CNTL, 0x00008000, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_VFD_CB_BV_THRESHOLD, 0x00500050, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_VFD_CB_BR_THRESHOLD, 0x00600060, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_VFD_CB_BUSY_REQ_CNT, 0x00200020, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_VFD_CB_LP_REQ_CNT, 0x00100020, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_VPC_FLATSHADE_MODE_CNTL, 0x00000001, A8_BIT(A8_PIPE_BR) | A8_BIT(A8_PIPE_BV) },
+-	{ GEN8_VSC_KMD_DBG_ECO_CNTL, A8_BIT(11), A8_BIT(A8_PIPE_NONE)},
++	{ 0x00814, 0x00000101, 0x1 },
++	{ 0x08702, 0x00000800, 0x6 },
++	{ 0x08600, 0x00200000, 0x6 },
++	{ 0x09e0a, 0x00000001, 0x6 },
++	{ 0x09e0d, 0x10010000, 0x6 },
++	{ 0x09e64, 0x00000002, 0x6 },
++	{ 0x09e50, 0x00000003, 0x6 },
++	{ 0x09f20, 0x00000200, 0x6 },
++	{ 0x09e22, 0x00500000, 0x6 },
++	{ 0x09e23, 0x00500050, 0x6 },
++	{ 0x08e01, 0x00000020, 0x6 },
++	{ 0x08e07, 0x00000068, 0x2 },
++	{ 0x08e06, 0x00002200, 0x2 },
++	{ 0x08e09, 0x12000000, 0x2 },
++	{ 0x08f01, 0x00000007, 0x2 },
++	{ 0x08f02, 0x00004000, 0x2 },
++	{ 0x00440, 0x00000001, 0x1 },
++	{ 0x005ec, 0x00000001, 0x1 },
++	{ 0x0007d, 0x70809060, 0x1 },
++	{ 0x0007e, 0x30000000, 0x1 },
++	{ 0x00010, 0x00000030, 0x1 },
++	{ 0x00011, 0x00000030, 0x1 },
++	{ 0x0002f, 0x0fffffff, 0x1 },
++	{ 0x00008, 0x22122212, 0x1 },
++	{ 0x0009d, 0x00000040, 0x1 },
++	{ 0x0ae03, 0x05000000, 0x1 },
++	{ 0x0ae05, 0x00000008, 0x1 },
++	{ 0x0ae09, 0x00c21800, 0x1 },
++	{ 0x0ae0a, 0x00300000, 0x1 },
++	{ 0x0ae0b, 0x00000002, 0x1 },
++	{ 0x0ae0f, 0x0000003f, 0x1 },
++	{ 0x0ae6c, 0x00004000, 0x1 },
++	{ 0x0ae73, 0x00020000, 0x1 },
++	{ 0x0ae74, 0x01000000, 0x1 },
++	{ 0x0ae76, 0x00000080, 0x1 },
++	{ 0x0ae6b, 0x00000080, 0x1 },
++	{ 0x0ae6d, 0x0001ff00, 0x1 },
++	{ 0x0b600, 0x10100000, 0x1 },
++	{ 0x0b602, 0x04000720, 0x1 },
++	{ 0x00e01, 0x80080000, 0x1 },
++	{ 0x00f01, 0x00001000, 0x1 },
++	{ 0x00f02, 0x00000800, 0x1 },
++	{ 0x00e12, 0x010240e0, 0x1 },
++	{ 0x00e10, 0x00000020, 0x1 },
++	{ 0x0a600, 0x00008000, 0x6 },
++	{ 0x0a639, 0x00500050, 0x6 },
++	{ 0x0a63a, 0x00600060, 0x6 },
++	{ 0x0a63b, 0x00200020, 0x6 },
++	{ 0x0a63c, 0x00000020, 0x6 },
++	{ 0x09741, 0x00000001, 0x6 },
+ };
+ 
+ static const struct a8_protect_span a8_protected[] = {
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 0, 0x00000, 0x003a3, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 0, 0x00008, 0x003a3, 0 },
+ 	{ GEN8_CP_PROTECT_REG_GLOBAL + 1, 0x003b4, 0x0043f, 0 },
+ 	{ GEN8_CP_PROTECT_REG_GLOBAL + 2, 0x00440, 0x0045f, 1 },
+ 	{ GEN8_CP_PROTECT_REG_GLOBAL + 3, 0x00580, 0x005df, 0 },
+ 	{ GEN8_CP_PROTECT_REG_GLOBAL + 4, 0x005e0, 0x006ff, 1 },
+ 	{ GEN8_CP_PROTECT_REG_GLOBAL + 5, 0x0074a, 0x0074f, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 6, 0x00759, 0x0077f, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 7, 0x00789, 0x00789, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 8, 0x0078c, 0x0079f, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 9, 0x00800, 0x00829, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 10, 0x00837, 0x008e6, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 11, 0x008e7, 0x009b0, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 12, 0x008ec, 0x009af, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 13, 0x009b1, 0x00c01, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 14, 0x00ce0, 0x00ce1, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 15, 0x00df0, 0x00df0, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 16, 0x00df1, 0x00df1, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 17, 0x00e01, 0x00e01, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 18, 0x00e03, 0x02e02, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 19, 0x03c00, 0x03cc5, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 20, 0x03cc6, 0x05cc5, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 21, 0x08600, 0x087ff, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 22, 0x08e00, 0x08eff, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 23, 0x08f00, 0x08f00, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 24, 0x08f01, 0x090bf, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 25, 0x09600, 0x097ff, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 26, 0x0981a, 0x09aff, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 27, 0x09e00, 0x09fff, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 28, 0x0a600, 0x0a7ff, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 29, 0x0ae00, 0x0ae00, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 30, 0x0ae02, 0x0ae06, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 31, 0x0ae08, 0x0ae0e, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 32, 0x0ae10, 0x0b17f, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 33, 0x0b600, 0x0d5ff, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 34, 0x0dc00, 0x0fbff, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 35, 0x0fc00, 0x11bff, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 36, 0x18400, 0x1843f, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 37, 0x18440, 0x1857f, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 38, 0x18580, 0x1a57f, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 39, 0x1b400, 0x1d3ff, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 40, 0x1f400, 0x1f877, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 41, 0x1f878, 0x1ffff, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 42, 0x1f930, 0x1fc59, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 43, 0x20000, 0x21fff, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 44, 0x27800, 0x2787f, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 45, 0x27880, 0x27c01, 0 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 46, 0x27882, 0x27883, 1 },
+-	{ GEN8_CP_PROTECT_REG_GLOBAL + 63, 0x27c02, 0x27c02, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 6, 0x00759, 0x00774, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 7, 0x00775, 0x0077f, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 8, 0x00789, 0x00789, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 9, 0x0078c, 0x0079f, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 10, 0x00800, 0x00829, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 11, 0x00837, 0x008e6, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 12, 0x008e7, 0x009b0, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 13, 0x008ec, 0x009af, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 14, 0x009b1, 0x00c01, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 15, 0x00c07, 0x00c0f, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 16, 0x00ce0, 0x00ce1, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 17, 0x00df0, 0x00df0, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 18, 0x00df1, 0x00df1, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 19, 0x00e01, 0x00e01, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 20, 0x00e03, 0x02e02, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 21, 0x03c00, 0x03cc5, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 22, 0x03cc6, 0x03cff, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 23, 0x03d00, 0x05cff, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 24, 0x08600, 0x087ff, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 25, 0x08e00, 0x08eff, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 26, 0x08f00, 0x08f00, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 27, 0x08f01, 0x090bf, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 28, 0x09600, 0x097ff, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 29, 0x0981a, 0x09aff, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 30, 0x09e00, 0x09fff, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 31, 0x0a600, 0x0a7ff, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 32, 0x0a82e, 0x0a82e, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 33, 0x0ae00, 0x0ae00, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 34, 0x0ae02, 0x0ae06, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 35, 0x0ae08, 0x0ae0e, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 36, 0x0ae10, 0x0aecf, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 37, 0x0aed0, 0x0aeff, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 38, 0x0af00, 0x0b17f, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 39, 0x0b600, 0x0d5ff, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 40, 0x0dc00, 0x0fbff, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 41, 0x0fc00, 0x11bff, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 42, 0x18400, 0x1843f, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 43, 0x18440, 0x1857f, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 44, 0x18580, 0x1a57f, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 45, 0x1b400, 0x1d3ff, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 46, 0x1f400, 0x1f877, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 47, 0x1f878, 0x1fd7f, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 48, 0x1f930, 0x1fc59, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 49, 0x1fd80, 0x21d7f, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 50, 0x27800, 0x2787f, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 51, 0x27880, 0x27c05, 0 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 52, 0x27882, 0x2788b, 1 },
++	{ GEN8_CP_PROTECT_REG_GLOBAL + 53, 0x27c06, 0x27c06, 1 },
+ };
+ 
+ static const struct a8_reg_pair a8_ao_hwcg[] = {
 diff --git a/xnu/files/bsd/dev/adreno8/adreno8_hfi.c b/xnu/files/bsd/dev/adreno8/adreno8_hfi.c
 index 88765fa..cd1b04b 100644
 --- a/xnu/files/bsd/dev/adreno8/adreno8_hfi.c
@@ -264,7 +500,7 @@ index dc785b1..64382f8 100644
  		printf("adreno8: zap: invalid or missing combined gen80000 MBN\n");
  		return false;
 diff --git a/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c b/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c
-index 16309ce..244480e 100644
+index 16309ce..e6f8d82 100644
 --- a/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c
 +++ b/xnu/files/bsd/dev/annibale/annibale_gpu_dispatch.c
 @@ -14,6 +14,8 @@
@@ -285,7 +521,7 @@ index 16309ce..244480e 100644
  		adreno8_say("adreno8: AnnibaleGPU requires the annibale platform, keep=1 and return=0\n");
  		return false;
  	}
-@@ -48,20 +50,20 @@ adreno8_step_service(void)
+@@ -48,26 +50,26 @@ adreno8_step_service(void)
  bool
  annibale_gpu_ready(void)
  {
@@ -309,6 +545,15 @@ index 16309ce..244480e 100644
  		return false;
  	}
  	switch (which) {
+-	case 0x01: *value = 830; break;                 /* GPU_ID */
+-	case 0x02: *value = 0xc00000; break;            /* GMEM_SIZE: vendor gen8_0_1 */
+-	case 0x03: *value = 0x44050001; break;          /* CHIP_ID: running Android DT */
++	case 0x01: *value = 840; break;                 /* GPU_ID: Adreno 840 (lafa) */
++	case 0x02: *value = 0x1200000; break;           /* GMEM_SIZE: 18 MiB (A840) */
++	case 0x03: *value = 0x44050a31; break;          /* CHIP_ID: A840 + 3 slices (userland 0x44050a31) */
+ 	case 0x04: *value = adreno8_gx_hz[adreno8_gx_count - 1]; break; /* MAX_FREQ: the fastest speed of the table */
+ 	case 0x06: *value = 0x04000000; break;          /* GMEM_BASE: GPU setup */
+ 	case 0x07: *value = adreno8_gpu8_preempt ? 2 : 1; break; /* PRIORITIES: RB0 and RB1 */
 @@ -85,7 +87,7 @@ annibale_gpu_parameter(uint32_t which, uint64_t *value)
  uint64_t
  annibale_gpu_address(uint64_t size, uint32_t *refusal)
@@ -519,10 +764,26 @@ index 16309ce..244480e 100644
  	}
  	if (adreno8_bo_ready()) {
 diff --git a/xnu/files/iokit/Kernel/AnnibaleGPU.cpp b/xnu/files/iokit/Kernel/AnnibaleGPU.cpp
-index 7184459..02d45f4 100644
+index 7184459..d3dbe3a 100644
 --- a/xnu/files/iokit/Kernel/AnnibaleGPU.cpp
 +++ b/xnu/files/iokit/Kernel/AnnibaleGPU.cpp
-@@ -1144,7 +1144,7 @@ AnnibaleGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArgumen
+@@ -381,13 +381,12 @@ MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds)
+ 		done = !gGPUReported && (fence == 0 || (annibale_gpu_ready() && gpuWait(fence, milliseconds)));
+ 		if (done && fence != 0 && surface->cpuSyncedFence != fence) {
+ 			surface->cpuSyncedFence = fence;
+-			syncCache = !gGPUCoherent && surface->client == NULL && surface->kbase != NULL &&
+-			    surface->info.allocSize != 0;
++			syncCache = !gGPUCoherent && surface->kbase != NULL && surface->info.allocSize != 0;
+ 		}
+ 		IOLockUnlock(gGPULock);
+ 		if (syncCache) {
+ 			/* Clean/invalidate stale CPU cache lines before CPU reads GPU-rendered DRAM pixels. */
+-			annibale_gpu_to_memory(surface->kbase + PAGE_SIZE, round_page_64(surface->info.allocSize));
++			annibale_gpu_to_memory(surface->kpixels, round_page_64(surface->info.allocSize));
+ 		}
+ 	}
+ 	return done;
+@@ -1144,7 +1143,7 @@ AnnibaleGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArgumen
  		ret = gemClose(r.close.handle);
  		break;
  	case kAnnibaleGPUWorked:
@@ -531,3 +792,34 @@ index 7184459..02d45f4 100644
  			ret = kIOReturnUnsupported;
  			break;
  		}
+diff --git a/xnu/files/iokit/Kernel/AnnibaleGPUSubmit.inc b/xnu/files/iokit/Kernel/AnnibaleGPUSubmit.inc
+index 2cbf22b..434b23e 100644
+--- a/xnu/files/iokit/Kernel/AnnibaleGPUSubmit.inc
++++ b/xnu/files/iokit/Kernel/AnnibaleGPUSubmit.inc
+@@ -29,7 +29,7 @@ AnnibaleGPUUserClient::submitQueueNew(struct msm_submitqueue * request)
+ 		IOLockUnlock(gGPULock);
+ 		return kIOReturnNoMemory;
+ 	}
+-	if (annibale_platform_is_annibale()) {
++	if (true) {   /* lafa: run the GPU as the annibale platform */
+ 		uint64_t prios = 1;
+ 		ret = !annibale_gpu_parameter(0x07, &prios) ? kIOReturnNotReady
+ 		    : (request->flags != 0 || request->prio >= prios) ? kIOReturnBadArgument : kIOReturnSuccess;
+@@ -104,7 +104,7 @@ AnnibaleGPUUserClient::submitQueueQuery(struct msm_submitqueue_query * query, ui
+ 		IOLockUnlock(gGPULock);
+ 		return kIOReturnBadArgument;
+ 	}
+-	*faults = (query->param == 0 && annibale_platform_is_annibale() && slot >= 0) ?
++	*faults = (query->param == 0 && slot >= 0) ?
+ 	    annibale_gpu_context_faults(slot) : 0;
+ 	IOLockUnlock(gGPULock);
+ 	return query->param == 0 ? kIOReturnSuccess : kIOReturnUnsupported;
+@@ -129,7 +129,7 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
+ 	uint64_t seg_room, seg_val, seg_flush, seg_sub, seg_qlog, seg_book, seg_reap, seg_end;
+ 	struct gpu_garbage garbage = {};
+ 	IOReturn ret = kIOReturnBadArgument;
+-	const bool a830 = annibale_platform_is_annibale();
++	const bool a830 = true;                         /* lafa: the GPU is an annibale-class device */
+ 	int32_t slot = -1;
+ 	bool slotIsolated = false;
+ 
