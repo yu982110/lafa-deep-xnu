@@ -550,7 +550,7 @@ rcg_set(uint32_t cmd, uint32_t cfg, const char *name)
 static bool
 clocks_on(void)
 {
-	static const uint32_t branches[] = { 0x6b020, 0x6b040, 0x6b044, 0x6b01c, 0x6b064, 0x10058 };
+	static const uint32_t branches[] = { 0x6b020, 0x6b040, 0x6b044, 0x6b01c, 0x6b074, 0x10058 }; /* lafa: 0x6b064 is pipe (enabled in phy_start); phy_rchng is 0x6b074 */
 	vm_offset_t g = w->gcc;
 
 	wr(g + GCC_RSCC_VOTE, rd(g + GCC_RSCC_VOTE) | (1u << 20) | (1u << 21));
@@ -636,7 +636,7 @@ phy_start(void)
 	}
 	printf("pcie: power: PHY started (%u writes), pipe clock %s\n",
 	    (unsigned)(sizeof(pcie0_phy_sequence) / sizeof(pcie0_phy_sequence[0])),
-	    (rd(g + 0x6b054) & CBCR_CLK_OFF) ? "still off" : "running");
+	    (rd(g + 0x6b064) & CBCR_CLK_OFF) ? "still off" : "running");
 	return true;
 }
 
