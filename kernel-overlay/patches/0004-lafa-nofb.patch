@@ -1,0 +1,28 @@
+diff --git a/xnu/files/iokit/Kernel/GenericARMPE.cpp b/xnu/files/iokit/Kernel/GenericARMPE.cpp
+index 48f362b..3ce1362 100644
+--- a/xnu/files/iokit/Kernel/GenericARMPE.cpp
++++ b/xnu/files/iokit/Kernel/GenericARMPE.cpp
+@@ -343,11 +343,18 @@ GenericARMPE::start(IOService * provider)
+ 	/* BSD looks the platform expert up by class (IOSecureBSDRoot). */
+ 	registerService();
+ 
+-	/* Stand-ins for the closed graphics drivers that the iOS window server talks to. */
+-	MiniIOSurfaceStart(this);
+-	MiniM2ScalerStart(this);
+-	MiniIOMobileFramebufferStart(this);
+-	MiniAppleARMBacklightStart(this);
++	/* Stand-ins for the closed graphics drivers that the iOS window server talks to.
++	 * lafa: their flip path programs SM8750 GCC/DPU registers, which does not exist here:
++	 * boot with nofb=1 to keep the video console only (tier-0 bring-up). */
++	{
++		int nofb = 0;
++		if (!PE_parse_boot_argn("nofb", &nofb, sizeof(nofb)) || nofb == 0) {
++			MiniIOSurfaceStart(this);
++			MiniM2ScalerStart(this);
++			MiniIOMobileFramebufferStart(this);
++			MiniAppleARMBacklightStart(this);
++		}
++	}
+ 	MiniAppleKeyStoreStart();
+ 	MiniIONetworkStackStart();
+ 	return true;
