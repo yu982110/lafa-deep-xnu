@@ -193,18 +193,30 @@ supplies_on(const uint32_t *found, uint32_t xo)
 			printf("pcie: power: %u mV for %s is outside %u-%u uV; refused\n", s->mv, s->name, s->min_uv, s->max_uv);
 			return false;
 		}
-		if (!annibale_rpmh_tcs_send_fixed(2u, address, data, s->ldo || smps_hpm ? 3 : 2, false)) {
-			printf("pcie: power: the vote for %s was not confirmed\n", s->name);
-			return false;
+		{
+			bool sent = false;
+			for (unsigned tslot = 0; tslot < 3 && !sent; tslot++) {
+				sent = annibale_rpmh_tcs_send_fixed(tslot, address, data, s->ldo || smps_hpm ? 3 : 2, false);
+			}
+			if (!sent) {
+				printf("pcie: power: the vote for %s was not confirmed on TCS0/1/2\n", s->name);
+				return false;
+			}
 		}
 		printf("pcie: power: %s on at %u mV%s\n", s->name, s->mv, s->ldo || smps_hpm ? ", high-power mode" : "");
 	}
 	{
 		uint32_t address = xo + VRM_CLOCK_ENABLE, data = 1;
 
-		if (!annibale_rpmh_tcs_send_fixed(2u, &address, &data, 1, false)) {
-			printf("pcie: power: the vote for %s was not confirmed\n", XO_NAME);
-			return false;
+		{
+			bool sent = false;
+			for (unsigned tslot = 0; tslot < 3 && !sent; tslot++) {
+				sent = annibale_rpmh_tcs_send_fixed(tslot, &address, &data, 1, false);
+			}
+			if (!sent) {
+				printf("pcie: power: the vote for %s was not confirmed on TCS0/1/2\n", XO_NAME);
+				return false;
+			}
 		}
 	}
 	printf("pcie: power: the card's crystal is on\n");
