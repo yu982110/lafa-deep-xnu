@@ -32,15 +32,20 @@ jobs:
       - name: toolchain
         run: |
           set -e
-          brew install llvm
+          brew install llvm lld
           LLVM="$(brew --prefix llvm)/bin"
+          LLD="$(brew --prefix lld)/bin"
           echo "$LLVM" >> "$GITHUB_PATH"
+          echo "$LLD" >> "$GITHUB_PATH"
           mkdir -p "$HOME/bin"
-          printf "#!/bin/sh\nexec \"%s/lld\" -flavor link \"\$@\"\n" "$LLVM" > "$HOME/bin/lld-link"
-          chmod +x "$HOME/bin/lld-link"
+          if [ ! -x "$LLD/lld-link" ]; then
+            printf "#!/bin/sh\nexec \"%s/lld\" -flavor link \"\$@\"\n" "$LLD" > "$HOME/bin/lld-link"
+            chmod +x "$HOME/bin/lld-link"
+          fi
           echo "$HOME/bin" >> "$GITHUB_PATH"
           "$LLVM/clang" --version
-          "$HOME/bin/lld-link" --version 2>&1 | head -2 || true
+          ls -l "$LLD" | head -15 || true
+          (command -v lld-link || echo "no lld-link")
 
       - name: build loader
         working-directory: k
