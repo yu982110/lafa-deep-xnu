@@ -1,0 +1,65 @@
+name: build lafa xnuloader (K90 loader, macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      loader_version:
+        description: "LOADER_VERSION shown in menu"
+        default: "lafa0.1"
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      K90_REPO: https://github.com/iola1999/hackios-xnu-kernel.git
+      K90_SHA: 7a5f113838d48cbfb7b39284238eff1dfbd7651c
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: fetch K90 kernel + overlays
+        run: |
+          set -e
+          git init -q k
+          git -C k remote add origin "$K90_REPO"
+          git -C k fetch -q --depth 1 origin "$K90_SHA"
+          git -C k checkout -q FETCH_HEAD
+          cp -a kernel-overlay/. k/
+          cp -a loader-overlay/. k/ 2>/dev/null || true
+          (cd k && bash apply.sh)
+
+      - name: toolchain
+        run: |
+          set -e
+          brew install llvm
+          LLVM="$(brew --prefix llvm)/bin"
+          echo "$LLVM" >> "$GITHUB_PATH"
+          "$LLVM/clang" --version
+          "$LLVM/lld-link" --version 2>&1 | head -2 || true
+
+      - name: build loader
+        working-directory: k
+        run: |
+          set -e
+          export PATH="$(brew --prefix llvm)/bin:$PATH"
+          export EXTRA_CFLAGS='-DDIRECT_PHONE_PLAT -DPHONE_LAFA'
+          export BUILD_ID="$K90_SHA"
+          export LOADER_VERSION="${{ inputs.loader_version || 'lafa0.1' }}"
+          bash xnuloader/build.sh > out-loader.log 2>&1 || { tail -80 out-loader.log; exit 1; }
+          ls -l xnuloader/loader-phone.efi
+          shasum -a 256 xnuloader/loader-phone.efi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lafa-xnuloader
+          path: |
+            k/xnuloader/loader-phone.efi
+            k/out-loader.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: failure digest
+        if: failure()
+        run: tail -80 k/out-loader.log 2>/dev/null || true
