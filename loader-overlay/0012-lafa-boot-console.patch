@@ -1,0 +1,14 @@
+diff --git a/xnuloader/ui_font_private.h b/xnuloader/ui_font_private.h
+index 1aae91c..0f3be21 100644
+--- a/xnuloader/ui_font_private.h
++++ b/xnuloader/ui_font_private.h
+@@ -636,9 +636,6 @@ ui_boot_trim_line(const char *s, int n, const char **out_s, int *out_n)
+ static void
+ ui_draw_boot_console(const char *src, uint32_t slen)
+ {
+-	/* lafa debug: kernel prints its own console/panic text; skip the loader mirror so it is readable */
+-	(void)src; (void)slen;
+-	return;
+ 	int card_x = 70;
+ 	int card_w = (int)SCREEN.width - 140;
+ 	int body_y = 918;
