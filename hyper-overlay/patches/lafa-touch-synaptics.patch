@@ -1,5 +1,5 @@
 diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
-index 436017e..31df5ad 100644
+index 436017e..f226b7d 100644
 --- a/drivers/board/synaptics.c
 +++ b/drivers/board/synaptics.c
 @@ -90,8 +90,8 @@ sleep_ms(uint32_t ms)
@@ -120,7 +120,7 @@ index 436017e..31df5ad 100644
 +			obj = 0;
 +			next = idx;
 +			active_only = c == 0x01;
- 			continue;
++			continue;
 +		} else if (c == 0x03) {                      /* end for each */
 +			end_of_foreach = idx;
 +			if (active_only) {
@@ -143,14 +143,14 @@ index 436017e..31df5ad 100644
 +			continue;
 +		} else if (c == 0x04) {                      /* pad to the next byte */
 +			off = (off + 7) / 8 * 8;
-+			continue;
-+		}
-+		if (idx >= touch_config_len) {
-+			break;
+ 			continue;
  		}
 -		x = touch_scale(MIN(x, touch_max_x - 1), touch_max_x);
 -		y = touch_scale(MIN(y, touch_max_y - 1), touch_max_y);
 -		seen[finger] = true;
++		if (idx >= touch_config_len) {
++			break;
++		}
 +		bits = touch_config[idx++];
 +		v = touch_bits(data, length, off, bits);
 +		off += bits;
@@ -232,7 +232,7 @@ index 436017e..31df5ad 100644
  		for (uint32_t f = 0; f < TOUCH_FINGERS; f++) {
  			any_down |= touch_down[f];
  		}
-@@ -1512,11 +1635,26 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1512,11 +1635,20 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  				    "reads failed)\n", TOUCH_STALE_MS, released, failed);
  			}
  		}
@@ -243,25 +243,17 @@ index 436017e..31df5ad 100644
 +		 * and no finger.  The counters still say how often the line was seen low and how many reads were made.
 +		 */
  		if (gpio_get(PIN_INT)) {
--			sleep_ms(2);
--			continue;
-+			/*
-+			 * lafa single-point probe (V8): V7 proved GPIO158 never reads low during a sustained touch
-+			 * (55 windows: high=all, low=0, reads=0).  Keep the GPI DMA path and everything else as V7;
-+			 * only when the line is high wait ~8 ms (the old driver's idle period) and probe one report
-+			 * anyway.  When the line is low, read at once as before.
-+			 */
 +			d_high++;
-+			sleep_ms(8);
-+		} else {
-+			d_low++;
+ 			sleep_ms(2);
+ 			continue;
  		}
++		d_low++;
  		code = tcm_read(&len);
 +		d_reads++;
  		if (code == TCM_REPORT_TOUCH) {
  			last_report = touch_now_ms();
  			touch_report(tcm_in + 4, len, &logged);
-@@ -1525,7 +1663,16 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1525,7 +1657,16 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  			}
  		} else if (code < 0) {
  			failed++;
@@ -278,7 +270,7 @@ index 436017e..31df5ad 100644
  		}
  	}
  }
-@@ -1542,21 +1689,40 @@ touch_start(void)
+@@ -1542,21 +1683,40 @@ touch_start(void)
  	}
  	/* application info: 16 bytes of sizes, the 16-byte customer config id, then max x and max y */
  	if (tcm_command(TCM_CMD_GET_APP_INFO, NULL, 0, &len) == TCM_STATUS_OK && len >= 36) {
