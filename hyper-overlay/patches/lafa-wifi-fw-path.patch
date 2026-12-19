@@ -1,0 +1,26 @@
+diff --git a/drivers/board/nw.c b/drivers/board/nw.c
+index de29226..e330e7b 100644
+--- a/drivers/board/nw.c
++++ b/drivers/board/nw.c
+@@ -1702,8 +1702,10 @@ hakios_nw_fw_file(const char *dir, const char *name, uint64_t *size, int *disk_o
+ 	if (file != NULL) {
+ 		return file;
+ 	}
+-	snprintf(paths[0], sizeof(paths[0]), "/%s/%s", dir, name);
+-	snprintf(paths[1], sizeof(paths[1]), "/hakios/%s/%s", dir, name);
++	/* lafa/root26: the RAM image lookup cannot read the packed firmware; the files are in the
++	 * already-mounted ramdisk at /hakios/fw.  Try that first, then the system root's /fw. */
++	snprintf(paths[0], sizeof(paths[0]), "/hakios/%s/%s", dir, name);
++	snprintf(paths[1], sizeof(paths[1]), "/%s/%s", dir, name);
+ 	lck_mtx_lock(&nw_root_lock);
+ 	for (unsigned i = 0; i < NW_ROOT_KEPT; i++) {
+ 		if (nw_root_kept[i].data != NULL && strcmp(nw_root_kept[i].path, paths[0]) == 0) {
+@@ -1717,7 +1719,7 @@ hakios_nw_fw_file(const char *dir, const char *name, uint64_t *size, int *disk_o
+ 	if (!waited) {
+ 		unsigned t;
+ 
+-		for (t = 0; t < 300 && !nw_root_has("/fw"); t++) {
++		for (t = 0; t < 300 && !nw_root_has("/hakios/fw") && !nw_root_has("/fw"); t++) {
+ 			delay_for_interval(200, NSEC_PER_MSEC);
+ 		}
+ 		waited = true;
