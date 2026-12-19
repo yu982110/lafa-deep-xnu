@@ -1,5 +1,5 @@
 diff --git a/drivers/board/ufs.c b/drivers/board/ufs.c
-index 7834878..ee86821 100644
+index 7834878..e592c6d 100644
 --- a/drivers/board/ufs.c
 +++ b/drivers/board/ufs.c
 @@ -66,6 +66,7 @@
@@ -27,8 +27,15 @@ index 7834878..ee86821 100644
  	return ufs_ready && ufs_write_part >= 0 ? ufs_write_first * 4096 : 0;
  }
  
-@@ -3209,12 +3220,22 @@ hakios_ufs_init(void)
- 	if (PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1) {
+@@ -3206,15 +3217,28 @@ hakios_ufs_init(void)
+ 	 * it; the loader looks at its GUIDs besides, and refuses the same bounds of its own accord.
+ 	 */
+ 	check = 0;
+-	if (PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1) {
++	(void)PE_parse_boot_argn("ufs_write", &check, sizeof(check));
++	/* lafa persistence: a dedicated BLOCK_PART_VAR_STORE offered by our loader is sufficient;
++	 * ufs_write=1 remains the switch for popsicle's DSU or a board-configured own partition. */
++	if (1) {
  		uint32_t offered = ufs_page->write_part_plus_one;
  
 +		if (offered != 0 && offered <= ufs_parts) {
