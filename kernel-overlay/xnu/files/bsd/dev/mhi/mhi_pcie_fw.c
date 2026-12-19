@@ -664,6 +664,12 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 	MhiBoot boot;
 	MhiIo io = { mhi_read, mhi_write, NULL, BAR_MAP };
 
+	{
+		uint32_t v = 0;
+		if (PE_parse_boot_argn("pcie_evrings", &v, sizeof(v)) && v >= 1 && v <= MAX_EVENT_RINGS) g_event_rings = v;
+		if (PE_parse_boot_argn("pcie_er", &v, sizeof(v)) && v < g_event_rings) g_erindex = v;
+		printf("pcie: step 7: MHI event rings %u, IPCR event ring index %u (pcie_evrings/pcie_er)\n", g_event_rings, g_erindex);
+	}
 	conf = card->conf;
 	bar = bar != 0 ? bar : card->bar0 != 0 ? ml_io_map(card->bar0, BAR_MAP) : 0;
 	window = UINT32_MAX;                            /* (the driver moves it too, pcie=10) */
@@ -1002,11 +1008,6 @@ mhi_pcie_ipcr(void)
 {
 	thread_t thread;
 
-	{
-		uint32_t v = 0;
-		if (PE_parse_boot_argn("pcie_evrings", &v, sizeof(v)) && v >= 1 && v <= MAX_EVENT_RINGS) g_event_rings = v;
-		if (PE_parse_boot_argn("pcie_er", &v, sizeof(v)) && v < g_event_rings) g_erindex = v;
-	}
 	cmd.va = ctx_va + (cmd_pa - ctx_pa);
 	cmd.pa = cmd_pa;
 	cmd.elements = CMD_ELEMENTS;
