@@ -43,7 +43,8 @@ jobs:
         if: always()
         run: |
           mkdir -p out/artifact
-          find "$GITHUB_WORKSPACE" -maxdepth 3 -name 'mach.development.bcm2837' -size +1M -exec cp -v {} out/artifact/ \; 2>/dev/null || true
+          find "$GITHUB_WORKSPACE" -maxdepth 6 -name 'mach.development.bcm2837' -size +1M -exec cp -v {} out/artifact/ \; 2>/dev/null || true
+          find "$GITHUB_WORKSPACE" -maxdepth 6 -name 'mach.development.bcm2837*' -size +1M 2>/dev/null | head -5
           find "$GITHUB_WORKSPACE" -maxdepth 3 -name 'kernel-build.log' -exec cp -v {} out/artifact/ \; 2>/dev/null || true
           ls -lh out/artifact
       - uses: actions/upload-artifact@v4
