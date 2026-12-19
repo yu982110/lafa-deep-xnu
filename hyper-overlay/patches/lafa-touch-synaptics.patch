@@ -1,0 +1,24 @@
+diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
+index 436017e..fd8338a 100644
+--- a/drivers/board/synaptics.c
++++ b/drivers/board/synaptics.c
+@@ -90,8 +90,8 @@ sleep_ms(uint32_t ms)
+ #define PIN_MOSI                49
+ #define PIN_CLK                 50
+ #define PIN_CS                  51
+-#define PIN_RESET               66      /* low = in reset */
+-#define PIN_AVDD                117     /* high = analog supply on (touch_avdd_vreg) */
++#define PIN_RESET               159     /* lafa: TLMM GPIO 159 (popsicle: 66); low = in reset */
++#define PIN_AVDD                66      /* lafa: TLMM GPIO 66 (popsicle: 117); high = analog supply on (touch_avdd_vreg) */
+ #define PIN_INT                 158     /* low = the chip has something to say (synaptics,irq-on-state = 0) */
+ #define PIN_FUNCTION_SPI        1       /* "qup4_se0" */
+ 
+@@ -162,7 +162,7 @@ static bool rsc_v3;
+ #define VRM_ENABLE              4
+ #define VRM_MODE                8
+ #define VRM_MODE_LDO_HPM        7
+-#define IO_SUPPLY               "L4I_E0"        /* rpmh-regulator-l4i-e0: pmh0110_i_l4, 1.8 V */
++#define IO_SUPPLY               "L4B_E0"        /* lafa: rpmh-regulator-l4b-e0 (popsicle: L4I_E0), 1.8 V */
+ 
+ struct cmd_db_slave {
+ 	uint16_t id, header_offset, data_offset, count, version, reserved[3];

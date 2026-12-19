@@ -9,7 +9,7 @@
 
 	// Nothing yet: a feature is listed once its driver has been seen to work on this board
 	// (Documentation/porting.md goes through them in the order to try).
-	features = <>;
+	features = "gpu-gen8", "touch-s3910";   // lafa: ios-hyper's native Adreno 840v2 (gen8) and Synaptics S3910 drivers
 
 	// The panel: qcom,mdss_dsi_nt37801_wqhd_plus_cmd ("nt37801 amoled cmd mode dsi csot panel with DSC")
 	backlight {
