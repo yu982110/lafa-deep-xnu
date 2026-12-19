@@ -1,5 +1,5 @@
 diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
-index 436017e..82eaaaf 100644
+index 436017e..f226b7d 100644
 --- a/drivers/board/synaptics.c
 +++ b/drivers/board/synaptics.c
 @@ -90,8 +90,8 @@ sleep_ms(uint32_t ms)
@@ -102,14 +102,18 @@ index 436017e..82eaaaf 100644
 +	uint32_t status[TOUCH_OBJECTS_MAX], xs[TOUCH_OBJECTS_MAX], ys[TOUCH_OBJECTS_MAX];
 +	uint32_t idx = 0, off = 0, obj = 0, next = 0, objects = 0, active_objects = 0, end_of_foreach = 0;
 +	bool active_only = false, have_count = false, seen[TOUCH_FINGERS] = { false };
-+
+ 
+-	for (uint32_t i = 0; i < count; i++) {
+-		const uint8_t *o = data + TOUCH_OBJECTS_AT + 1 + TOUCH_OBJECT_SIZE * i;
+-		uint32_t finger = o[0] & 0xf, kind = o[0] >> 4, x = o[1] | o[2] << 8, y = o[3] | o[4] << 8;
 +	for (uint32_t i = 0; i < TOUCH_OBJECTS_MAX; i++) {
 +		status[i] = xs[i] = ys[i] = 0;
 +	}
 +	while (idx < touch_config_len) {
 +		uint8_t c = touch_config[idx++];
 +		uint32_t bits, v;
-+
+ 
+-		if (o + TOUCH_OBJECT_SIZE > data + length || finger >= TOUCH_FINGERS || kind == 0) {
 +		if (c == 0x00) {
 +			break;
 +		} else if (c == 0x01 || c == 0x02) {         /* for each active object / for each object */
@@ -139,8 +143,11 @@ index 436017e..82eaaaf 100644
 +			continue;
 +		} else if (c == 0x04) {                      /* pad to the next byte */
 +			off = (off + 7) / 8 * 8;
-+			continue;
-+		}
+ 			continue;
+ 		}
+-		x = touch_scale(MIN(x, touch_max_x - 1), touch_max_x);
+-		y = touch_scale(MIN(y, touch_max_y - 1), touch_max_y);
+-		seen[finger] = true;
 +		if (idx >= touch_config_len) {
 +			break;
 +		}
@@ -169,21 +176,14 @@ index 436017e..82eaaaf 100644
 +			break;
 +		}
 +	}
- 
--	for (uint32_t i = 0; i < count; i++) {
--		const uint8_t *o = data + TOUCH_OBJECTS_AT + 1 + TOUCH_OBJECT_SIZE * i;
--		uint32_t finger = o[0] & 0xf, kind = o[0] >> 4, x = o[1] | o[2] << 8, y = o[3] | o[4] << 8;
++
 +	for (uint32_t id = 0; id < TOUCH_FINGERS; id++) {
 +		uint32_t rx, ry, x, y;
- 
--		if (o + TOUCH_OBJECT_SIZE > data + length || finger >= TOUCH_FINGERS || kind == 0) {
++
 +		/* finger, glove, stylus, eraser, small object */
 +		if (status[id] < 1 || status[id] > 5 || id >= touch_objects_max) {
- 			continue;
- 		}
--		x = touch_scale(MIN(x, touch_max_x - 1), touch_max_x);
--		y = touch_scale(MIN(y, touch_max_y - 1), touch_max_y);
--		seen[finger] = true;
++			continue;
++		}
 +		rx = xs[id];
 +		ry = ys[id];
 +		x = touch_scale(MIN(rx, touch_raw_max_x), touch_raw_max_x);
@@ -232,29 +232,28 @@ index 436017e..82eaaaf 100644
  		for (uint32_t f = 0; f < TOUCH_FINGERS; f++) {
  			any_down |= touch_down[f];
  		}
-@@ -1512,11 +1635,19 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1512,11 +1635,20 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  				    "reads failed)\n", TOUCH_STALE_MS, released, failed);
  			}
  		}
 +		/*
-+		 * lafa: the S3910's INT line (GPIO158) stays high with a finger on the panel (v3 diag: int=1,
-+		 * low=0, reads=0 for minutes while touched), so do not gate the read on it: poll TouchComm
-+		 * over SPI at about 500 Hz as well, as the old lafa driver did through GPI DMA.
++		 * lafa: with GPI DMA running, wait for the chip's interrupt line (GPIO158, low while it has something)
++		 * exactly as the old working lafa driver did ("polling GPIO 158").  Continuously clocking the SPI header
++		 * from the host in between was only done while FIFO mode could not see an interrupt; it read a5 00 00 00
++		 * and no finger.  The counters still say how often the line was seen low and how many reads were made.
 +		 */
  		if (gpio_get(PIN_INT)) {
--			sleep_ms(2);
--			continue;
 +			d_high++;
-+			sleep_ms(1);
-+		} else {
-+			d_low++;
+ 			sleep_ms(2);
+ 			continue;
  		}
++		d_low++;
  		code = tcm_read(&len);
 +		d_reads++;
  		if (code == TCM_REPORT_TOUCH) {
  			last_report = touch_now_ms();
  			touch_report(tcm_in + 4, len, &logged);
-@@ -1525,7 +1656,16 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1525,7 +1657,16 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  			}
  		} else if (code < 0) {
  			failed++;
@@ -271,7 +270,7 @@ index 436017e..82eaaaf 100644
  		}
  	}
  }
-@@ -1542,21 +1682,40 @@ touch_start(void)
+@@ -1542,21 +1683,40 @@ touch_start(void)
  	}
  	/* application info: 16 bytes of sizes, the 16-byte customer config id, then max x and max y */
  	if (tcm_command(TCM_CMD_GET_APP_INFO, NULL, 0, &len) == TCM_STATUS_OK && len >= 36) {
