@@ -9,7 +9,7 @@
 
 	// Nothing yet: a feature is listed once its driver has been seen to work on this board
 	// (Documentation/porting.md goes through them in the order to try).
-	features = "gpu-gen8", "touch-s3910";   // lafa: ios-hyper's native Adreno 840v2 (gen8) and Synaptics S3910 drivers
+	features = "gpu-gen8", "touch-s3910", "buttons-pmic";   // lafa: GPU, touch and the PMIC power/volume keys
 
 	// The panel: qcom,mdss_dsi_nt37801_wqhd_plus_cmd ("nt37801 amoled cmd mode dsi csot panel with DSC")
 	backlight {
@@ -19,6 +19,17 @@
 		max = <4095>;
 		bytes = <2>;
 		byte-order = "msb-first";
+	};
+
+	// Physical keys, from the lafa TouchPanel/Keypad devicetree and verified by the K90 menu on this phone:
+	// PMK8850 PON KPDPWR (status bit7) is power; its RESIN pin (bit6) is lafa's volume UP;
+	// PMH0101 GPIO6 (PPID 0x18d, active low) is lafa's volume DOWN.  buttons.c swaps the roles of the
+	// latter two on this board (the generic driver has RESIN=volume-down and GPIO=volume-up).
+	buttons {
+		pon = <0x013>;
+		pon-name = "the PMK8850 power-on block";
+		volume-up = <0x18d>;
+		volume-up-name = "PMH0101 GPIO6 (lafa volume down, active low)";
 	};
 
 	// The PMIC's real-time clock, read once at boot (rtc=0 leaves it alone): SPMI slave << 8 | the high byte
