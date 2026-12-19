@@ -1,0 +1,44 @@
+/dts-v1/;
+
+// Realme GT8 Pro (RMX5200). Started by tools/boards.py new from lafa.dts.
+// Every value here is to be checked against the device before it is relied on (Documentation/porting.md).
+/ {
+	name = "lafa";                          // what the loader puts in /chosen/darwin-board
+	description = "Realme GT8 Pro (RMX5200)";
+	soc = "sm8850";
+
+	// Nothing yet: a feature is listed once its driver has been seen to work on this board
+	// (Documentation/porting.md goes through them in the order to try).
+	features = <>;
+
+	// The panel: qcom,mdss_dsi_nt37801_wqhd_plus_cmd ("nt37801 amoled cmd mode dsi csot panel with DSC")
+	backlight {
+		type = "dcs";
+		panel-mode = "command";
+		min = <10>;
+		max = <4095>;
+		bytes = <2>;
+		byte-order = "msb-first";
+	};
+
+	// The PMIC's real-time clock, read once at boot (rtc=0 leaves it alone): SPMI slave << 8 | the high byte
+	// of its RTC_RW block's registers.
+	rtc {
+		peripheral = <0x061>;
+		name = "the PMK8850's RTC";
+	};
+
+	// The microphones' codec, for the feature "mic-wcd938x": its reset pin is from the tree.
+	mic {
+		codec-reset = <161>;
+	};
+	// (2026-12-19) lafa: from Mu-Silicium lafa.toml and the old lafa klog ("display 1440 x 3136 at fc800000")
+	loader {
+		fb-base = <0xFC800000>;
+	};
+	uefi {
+		fd-base = <0xC6900000>;         // lafa.toml [uefi_fd] base
+		fd-size = <0x300000>;           // ... size
+		header-version = <4>;           // lafa.toml [boot_image] header_version
+	};
+};
