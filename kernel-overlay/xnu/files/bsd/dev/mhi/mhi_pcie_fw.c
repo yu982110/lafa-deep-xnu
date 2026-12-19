@@ -404,7 +404,7 @@ static uint32_t g_erindex = 1;                 /* pcie_er=N: event ring of chann
 static uint32_t g_tme = 0;                     /* pcie_tme=1: BHIe table covers the image after the SBL (WCN7750 tme_supported_image) */
 #define ELEMENT                 16u
 #define CMD_ELEMENTS            8u
-static const uint32_t ev_len[MAX_EVENT_RINGS] = { 32 * ELEMENT, 256 * ELEMENT, 64 * ELEMENT, 64 * ELEMENT };
+static const uint32_t ev_len[MAX_EVENT_RINGS] = { 32 * ELEMENT, 256 * ELEMENT, 32 * ELEMENT, 256 * ELEMENT };
 static uint8_t *ctx_va;
 static uint64_t ctx_pa, ev_pa[MAX_EVENT_RINGS], cmd_pa;
 
