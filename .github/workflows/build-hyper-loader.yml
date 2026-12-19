@@ -25,6 +25,7 @@ jobs:
           rm -rf hyper/arch/arm64/boot/dts/popsicle
           cp -a arch/arm64/boot/dts/lafa hyper/arch/arm64/boot/dts/lafa
           cp loader-overlay/coloros/menu_images.h hyper/arch/arm64/boot/src/menu_images.h
+          cp loader-overlay/coloros/identity.h hyper/arch/arm64/boot/identity.h
           cd hyper
           sed -i 's/^#define MAX_MEM_SIZE .*/#define MAX_MEM_SIZE 0x180000000ULL/' arch/arm64/boot/src/conventions.h
           grep -n '^#define MAX_MEM_SIZE' arch/arm64/boot/src/conventions.h
