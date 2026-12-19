@@ -398,20 +398,20 @@ card_link_setup(uint64_t sink)
  * command ring, and the registers that point at them */
 #define CTX                     44u
 #define CHANNELS                128u
-#define MAX_g_event_rings         4u
+#define MAX_EVENT_RINGS         4u
 static uint32_t g_event_rings = 2;             /* pcie_evrings=N */
 static uint32_t g_erindex = 1;                 /* pcie_er=N: event ring of channels 20/21 (WCN7750 vendor config: 2 or 3) */
 #define ELEMENT                 16u
 #define CMD_ELEMENTS            8u
-static const uint32_t ev_len[MAX_g_event_rings] = { 32 * ELEMENT, 256 * ELEMENT, 64 * ELEMENT, 64 * ELEMENT };
+static const uint32_t ev_len[MAX_EVENT_RINGS] = { 32 * ELEMENT, 256 * ELEMENT, 64 * ELEMENT, 64 * ELEMENT };
 static uint8_t *ctx_va;
-static uint64_t ctx_pa, ev_pa[MAX_g_event_rings], cmd_pa;
+static uint64_t ctx_pa, ev_pa[MAX_EVENT_RINGS], cmd_pa;
 
 static void
 contexts(uint64_t pa)
 {
 	uint32_t ev_off = CHANNELS * CTX, cmd_off = ev_off + g_event_rings * CTX, cur = (cmd_off + CTX + 4095) & ~4095u;
-	uint64_t ev_base[MAX_g_event_rings], cmd_base, v64;
+	uint64_t ev_base[MAX_EVENT_RINGS], cmd_base, v64;
 	uint32_t erdb, v32;
 
 #define W32(at, v) do { v32 = (v); memcpy(ctx_va + (at), &v32, 4); } while (0)
