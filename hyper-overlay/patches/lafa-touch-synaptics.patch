@@ -1,5 +1,5 @@
 diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
-index 436017e..d6f9303 100644
+index 436017e..6279960 100644
 --- a/drivers/board/synaptics.c
 +++ b/drivers/board/synaptics.c
 @@ -90,8 +90,8 @@ sleep_ms(uint32_t ms)
@@ -193,11 +193,12 @@ index 436017e..d6f9303 100644
  	uint32_t len, logged = 0, reports = 0, failed = 0, released = 0, said_released = 0;
  	uint64_t last_report = 0;
 -
+-	hakios_say("syna: touch: running (screen %u x %u)\n", touch_max_x, touch_max_y);
 +	/* lafa diagnostics (2026-12-19): what the touch thread sees when a finger does not get through. */
 +	uint32_t d_iters = 0, d_high = 0, d_low = 0, d_reads = 0, d_other = 0, d_fail = 0, d_bad = 0;
 +	int d_last = -2, d_last_len = 0;
 +	uint64_t d_at = touch_now_ms();
- 	hakios_say("syna: touch: running (screen %u x %u)\n", touch_max_x, touch_max_y);
++	hakios_say("syna: touch: running (raw screen units %u x %u)\n", touch_raw_max_x, touch_raw_max_y);
  	for (;;) {
  		int code;
  		bool any_down = false;
@@ -251,21 +252,23 @@ index 436017e..d6f9303 100644
  		}
  	}
  }
-@@ -1544,19 +1672,40 @@ touch_start(void)
+@@ -1542,21 +1670,40 @@ touch_start(void)
+ 	}
+ 	/* application info: 16 bytes of sizes, the 16-byte customer config id, then max x and max y */
  	if (tcm_command(TCM_CMD_GET_APP_INFO, NULL, 0, &len) == TCM_STATUS_OK && len >= 36) {
- 		touch_max_x = tcm_in[4 + 32] | tcm_in[4 + 33] << 8;
- 		touch_max_y = tcm_in[4 + 34] | tcm_in[4 + 35] << 8;
+-		touch_max_x = tcm_in[4 + 32] | tcm_in[4 + 33] << 8;
+-		touch_max_y = tcm_in[4 + 34] | tcm_in[4 + 35] << 8;
 -		if (touch_max_x < 2 || touch_max_y < 2) {
 -			touch_max_x = 1200;
 -			touch_max_y = 2608;
++		touch_raw_max_x = tcm_in[4 + 32] | tcm_in[4 + 33] << 8;
++		touch_raw_max_y = tcm_in[4 + 34] | tcm_in[4 + 35] << 8;
 +		/*
 +		 * lafa (Realme GT8 Pro, S3910): the chip's application info reports 14399 x 31359 here (tenths of a
 +		 * pixel), while its touch reports carry pixel coordinates; the panel is 1440 x 3136.  Scaling
 +		 * reports by 14399 put every finger at a tenth of its real position.  Use the panel's pixels.
 +		 */
 +		/* lafa: 14399 x 31359 (tenths of a pixel) and the report carries the same raw units. */
-+		touch_raw_max_x = touch_max_x;
-+		touch_raw_max_y = touch_max_y;
 +		if (touch_raw_max_x < 2 || touch_raw_max_y < 2) {
 +			touch_raw_max_x = 14399;
 +			touch_raw_max_y = 31359;
