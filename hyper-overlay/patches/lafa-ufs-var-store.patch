@@ -1,5 +1,5 @@
 diff --git a/drivers/board/ufs.c b/drivers/board/ufs.c
-index 7834878..e592c6d 100644
+index 7834878..7d9ddb3 100644
 --- a/drivers/board/ufs.c
 +++ b/drivers/board/ufs.c
 @@ -66,6 +66,7 @@
@@ -27,7 +27,7 @@ index 7834878..e592c6d 100644
  	return ufs_ready && ufs_write_part >= 0 ? ufs_write_first * 4096 : 0;
  }
  
-@@ -3206,15 +3217,28 @@ hakios_ufs_init(void)
+@@ -3206,16 +3217,29 @@ hakios_ufs_init(void)
  	 * it; the loader looks at its GUIDs besides, and refuses the same bounds of its own accord.
  	 */
  	check = 0;
@@ -53,8 +53,10 @@ index 7834878..e592c6d 100644
  		 * keeps the bound itself; here it is only checked to be one.
  		 */
 -		if (offered != 0 && offered <= ufs_parts && (ufs_page->part[offered - 1].flags & BLOCK_PART_DSU) &&
+-		    strncmp((const char *)ufs_page->part[offered - 1].name, "darwin", 7) == 0 &&
 +		if (offered != 0 && offered <= ufs_parts &&
 +		    (ufs_page->part[offered - 1].flags & (BLOCK_PART_DSU | BLOCK_PART_VAR_STORE)) &&
- 		    strncmp((const char *)ufs_page->part[offered - 1].name, "darwin", 7) == 0 &&
++		    strncmp((const char *)ufs_page->part[offered - 1].name, "darwin", 6) == 0 &&
  		    ufs_page->part[offered - 1].block_size == 4096 && ufs_page->write_first >= 262144 &&
  		    ufs_page->write_first < ufs_page->part[offered - 1].blocks) {
+ 			ufs_write_part = (int)(offered - 1);
