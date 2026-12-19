@@ -23,6 +23,7 @@ jobs:
           git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-touch-synaptics.patch"
           git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-ufs-var-store.patch"
           git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-buttons-pmic.patch"
+          git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-disk-capacity.patch"
           (cd hyper && python3 tools/boards.py check && python3 tools/boards.py gen && ls build/boards)
       - name: tools
         run: |
@@ -39,6 +40,8 @@ jobs:
           export PATH="$(brew --prefix llvm)/bin:$(brew --prefix python@3.12)/bin:$PATH"
           export PYTHON3="$(brew --prefix python@3.12)/bin/python3.12"
           export DARWIN_SDK="$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p out
+          export PEACH_OBJECT="$GITHUB_WORKSPACE/hyper-overlay/ath12k/out/ath12k.o"
           mkdir -p out
           bash kernel/build.sh -j"$(sysctl -n hw.ncpu)" > out/kernel-build.log 2>&1 || { tail -150 out/kernel-build.log; exit 1; }
           tail -20 out/kernel-build.log
