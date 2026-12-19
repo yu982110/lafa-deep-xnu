@@ -1,5 +1,5 @@
 diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
-index 436017e..28ca009 100644
+index 436017e..fce55c0 100644
 --- a/drivers/board/synaptics.c
 +++ b/drivers/board/synaptics.c
 @@ -33,6 +33,7 @@
@@ -30,41 +30,7 @@ index 436017e..28ca009 100644
  #define PIN_INT                 158     /* low = the chip has something to say (synaptics,irq-on-state = 0) */
  #define PIN_FUNCTION_SPI        1       /* "qup4_se0" */
  
-@@ -124,6 +127,33 @@ gpio_get(unsigned pin)
- 	return rd(GPIO_IO(pin)) & 1;
- }
- 
-+/* ---- GPIO raw-register diagnostics only (read-only; no pin configuration or control-flow change) ---- */
-+static uint32_t
-+gpio_diag_raw_io(unsigned pin)
-+{
-+	uint32_t v = *(volatile uint32_t *)(uintptr_t)GPIO_IO(pin);
-+
-+	__asm__ volatile ("dmb oshld" ::: "memory");
-+	return v;
-+}
-+
-+static void
-+gpio_diag_dump(unsigned pin, const char *when)
-+{
-+	uint32_t cfg = rd(GPIO_CFG(pin)), io = rd(GPIO_IO(pin)), raw = gpio_diag_raw_io(pin);
-+
-+	hakios_say("syna: gpio-diag pin %u %s: cfg=%08x io=%08x raw_dmb=%08x bit0=%u raw_bit0=%u gpio_get=%u\n",
-+	    pin, when, cfg, io, raw, io & 1u, raw & 1u, gpio_get(pin) ? 1u : 0u);
-+}
-+
-+static void
-+gpio_diag_dump3(const char *when)
-+{
-+	gpio_diag_dump(PIN_INT, when);
-+	gpio_diag_dump(PIN_RESET, when);
-+	gpio_diag_dump(PIN_AVDD, when);
-+}
-+
- static void
- gpio_output(unsigned pin, bool high, unsigned pull, unsigned ma)
- {
-@@ -162,7 +192,7 @@ static bool rsc_v3;
+@@ -162,7 +165,7 @@ static bool rsc_v3;
  #define VRM_ENABLE              4
  #define VRM_MODE                8
  #define VRM_MODE_LDO_HPM        7
@@ -73,7 +39,7 @@ index 436017e..28ca009 100644
  
  struct cmd_db_slave {
  	uint16_t id, header_offset, data_offset, count, version, reserved[3];
-@@ -283,6 +313,111 @@ io_supply_on(void)
+@@ -283,6 +286,111 @@ io_supply_on(void)
  	return true;
  }
  
@@ -185,7 +151,7 @@ index 436017e..28ca009 100644
  /* ---- clocks (GCC): QUPv3 wrapper 4, serial engine 0 --------------------------------------------- */
  
  #define GCC_PHYS                0x00100000UL
-@@ -452,6 +587,18 @@ geni_spi_init(uint32_t hz)
+@@ -452,6 +560,18 @@ geni_spi_init(uint32_t hz)
  	 * FIFO anyway, for another look.
  	 */
  	fifo_disabled = (rd(GENI_IF_DISABLE_RO) & 1) != 0;
@@ -204,7 +170,7 @@ index 436017e..28ca009 100644
  	if (fifo_disabled) {
  		uint32_t fifo = 0;
  
-@@ -1405,45 +1552,146 @@ tcm_talk(void)
+@@ -1405,45 +1525,146 @@ tcm_talk(void)
   * index 4, classification 4, x 16, y 16, z 16, x width 8, y width 8. Bit fields LSB first, here all on byte
   * boundaries. Positions are in the application info's max x by max y (1200 by 2608, the panel's pixels).
   */
@@ -303,7 +269,7 @@ index 436017e..28ca009 100644
 +					idx = next;
 +				}
 +			}
- 			continue;
++			continue;
 +		} else if (c == 0x04) {                      /* pad to the next byte */
 +			off = (off + 7) / 8 * 8;
 +			continue;
@@ -331,10 +297,7 @@ index 436017e..28ca009 100644
 +				}
 +				idx = end_of_foreach;
 +			}
- 		}
--		x = touch_scale(MIN(x, touch_max_x - 1), touch_max_x);
--		y = touch_scale(MIN(y, touch_max_y - 1), touch_max_y);
--		seen[finger] = true;
++		}
 +		if (obj > 64) {
 +			break;
 +		}
@@ -345,8 +308,11 @@ index 436017e..28ca009 100644
 +
 +		/* finger, glove, stylus, eraser, small object */
 +		if (status[id] < 1 || status[id] > 5 || id >= touch_objects_max) {
-+			continue;
-+		}
+ 			continue;
+ 		}
+-		x = touch_scale(MIN(x, touch_max_x - 1), touch_max_x);
+-		y = touch_scale(MIN(y, touch_max_y - 1), touch_max_y);
+-		seen[finger] = true;
 +		rx = xs[id];
 +		ry = ys[id];
 +		x = touch_scale(MIN(rx, touch_raw_max_x), touch_raw_max_x);
@@ -370,128 +336,36 @@ index 436017e..28ca009 100644
  	}
  	for (uint32_t f = 0; f < TOUCH_FINGERS; f++) {
  		if (touch_down[f] && !seen[f]) {
-@@ -1496,12 +1744,80 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
- {
+@@ -1497,7 +1718,7 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  	uint32_t len, logged = 0, reports = 0, failed = 0, released = 0, said_released = 0;
  	uint64_t last_report = 0;
--
+ 
 -	hakios_say("syna: touch: running (screen %u x %u)\n", touch_max_x, touch_max_y);
-+	/* lafa diagnostics (2026-12-19): what the touch thread sees when a finger does not get through. */
-+	uint32_t d_iters = 0, d_high = 0, d_low = 0, d_reads = 0, d_other = 0, d_fail = 0, d_bad = 0;
-+	int d_last = -2, d_last_len = 0;
-+	uint64_t d_at = touch_now_ms();
-+	/* GPIO158 raw-register sampling, read-only, same 2 ms iteration cadence as the existing gate. */
-+	uint32_t g_gpio_high = 0, g_gpio_low = 0, g_raw_high = 0, g_raw_low_count = 0, g_mismatch = 0, g_falls = 0, g_rises = 0;
-+	uint32_t g_raw = 0, g_cfg = 0;
-+	bool g_now = false, g_raw_is_low = false;
-+	uint64_t g_tick = 0, g_raw_low_since = 0, g_raw_low_ticks = 0;
-+	int g_raw_prev = -1;
-+	hakios_say("syna: touch: running (raw screen units %u x %u)\n", touch_raw_max_x, touch_raw_max_y);
++	hakios_say("syna: touch: running\n");
  	for (;;) {
  		int code;
  		bool any_down = false;
- 
-+		/* sample only: gpio_get() as the gate uses it, CFG via rd(), IO via the old driver's dmb oshld read */
-+		g_tick = mach_absolute_time();
-+		g_now = gpio_get(PIN_INT);
-+		g_raw = gpio_diag_raw_io(PIN_INT);
-+		g_cfg = rd(GPIO_CFG(PIN_INT));
-+		g_raw_is_low = (g_raw & 1u) == 0;
-+		if (g_now) {
-+			g_gpio_high++;
-+		} else {
-+			g_gpio_low++;
-+		}
-+		if (g_raw_is_low) {
-+			g_raw_low_count++;
-+		} else {
-+			g_raw_high++;
-+		}
-+		if (g_raw_is_low != !g_now) {
-+			g_mismatch++;
-+		}
-+		if (g_raw_prev < 0) {
-+			g_raw_prev = g_raw_is_low ? 1 : 0;
-+			if (g_raw_is_low) {
-+				g_raw_low_since = g_tick;
-+				g_falls++;
-+			}
-+		} else if ((g_raw_is_low ? 1 : 0) != g_raw_prev) {
-+			if (g_raw_is_low) {
-+				g_falls++;
-+				g_raw_low_since = g_tick;
-+			} else {
-+				g_rises++;
-+				g_raw_low_ticks += g_tick - g_raw_low_since;
-+			}
-+			g_raw_prev = g_raw_is_low ? 1 : 0;
-+		}
-+
-+		d_iters++;
-+		if (touch_now_ms() - d_at >= 5000) {
-+			hakios_say("syna: touch: diag int=%u iters=%u high=%u low=%u reads=%u touch=%u other=%u fail=%u bad=%u last=%#x len=%u\n",
-+			    gpio_get(PIN_INT), d_iters, d_high, d_low, d_reads, reports, d_other, d_fail, d_bad, (uint32_t)d_last, d_last_len);
-+			d_iters = d_high = d_low = d_reads = d_other = d_fail = d_bad = 0;
-+			d_at = touch_now_ms();
-+			{
-+				uint64_t low_ticks = g_raw_low_ticks + (g_raw_prev == 1 ? mach_absolute_time() - g_raw_low_since : 0);
-+				uint64_t low_ns = 0;
-+
-+				absolutetime_to_nanoseconds(low_ticks, &low_ns);
-+				hakios_say("syna: gpio158 raw: tlmm=%#llx cfg_addr=%#llx io_addr=%#llx cfg=%08x io_dmb=%08x bit0=%u gpio_get=%u\n",
-+				    (uint64_t)tlmm, (uint64_t)GPIO_CFG(PIN_INT), (uint64_t)GPIO_IO(PIN_INT), g_cfg, g_raw, g_raw & 1u, g_now ? 1u : 0u);
-+				hakios_say("syna: gpio158 stat: samples=%u gpio_high=%u gpio_low=%u raw_high=%u raw_low=%u mismatch=%u falls=%u rises=%u low_us=%llu\n",
-+				    g_gpio_high + g_gpio_low, g_gpio_high, g_gpio_low, g_raw_high, g_raw_low_count, g_mismatch, g_falls, g_rises,
-+				    low_ns / 1000ull);
-+				g_gpio_high = g_gpio_low = g_raw_high = g_raw_low_count = g_mismatch = g_falls = g_rises = 0;
-+				g_raw_low_ticks = 0;
-+				if (g_raw_prev == 1) {
-+					g_raw_low_since = mach_absolute_time();
-+				}
-+			}
-+		}
- 		for (uint32_t f = 0; f < TOUCH_FINGERS; f++) {
- 			any_down |= touch_down[f];
- 		}
-@@ -1512,11 +1828,20 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1512,6 +1733,11 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  				    "reads failed)\n", TOUCH_STALE_MS, released, failed);
  			}
  		}
 +		/*
-+		 * lafa: with GPI DMA running, wait for the chip's interrupt line (GPIO158, low while it has something)
-+		 * exactly as the old working lafa driver did ("polling GPIO 158").  Continuously clocking the SPI header
-+		 * from the host in between was only done while FIFO mode could not see an interrupt; it read a5 00 00 00
-+		 * and no finger.  The counters still say how often the line was seen low and how many reads were made.
++		 * lafa: wait for the S3910's interrupt line (GPIO158, low while it has something) before reading the
++		 * TouchComm report, as the working old lafa driver did.  The AVDD switch (PMH0110 pad9, above) has to
++		 * be on for the chip to detect a finger and pull this line low.
 +		 */
  		if (gpio_get(PIN_INT)) {
-+			d_high++;
  			sleep_ms(2);
  			continue;
- 		}
-+		d_low++;
- 		code = tcm_read(&len);
-+		d_reads++;
- 		if (code == TCM_REPORT_TOUCH) {
- 			last_report = touch_now_ms();
- 			touch_report(tcm_in + 4, len, &logged);
-@@ -1525,7 +1850,16 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
- 			}
- 		} else if (code < 0) {
+@@ -1527,6 +1753,7 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  			failed++;
-+			d_fail++;
  			sleep_ms(2);
-+		} else {
-+			d_other++;
-+			d_last = code;
-+			d_last_len = (int)len;
-+			if (d_other <= 4) {
-+				hakios_say("syna: touch: other report code %#x len %u\n", code, len);
-+				hexdump("syna: touch: other report", tcm_in, 4 + MIN(len, 32));
-+			}
  		}
++		/* other report codes (THP frames etc.) are left alone; 0x11 is the touch report decoded above */
  	}
  }
-@@ -1542,21 +1876,40 @@ touch_start(void)
+ 
+@@ -1542,21 +1769,40 @@ touch_start(void)
  	}
  	/* application info: 16 bytes of sizes, the 16-byte customer config id, then max x and max y */
  	if (tcm_command(TCM_CMD_GET_APP_INFO, NULL, 0, &len) == TCM_STATUS_OK && len >= 36) {
@@ -543,7 +417,7 @@ index 436017e..28ca009 100644
  	}
  	if (kernel_thread_start(touch_thread, NULL, &thread) == KERN_SUCCESS) {
  		thread_deallocate(thread);
-@@ -1680,10 +2033,23 @@ bring_up(void)
+@@ -1680,6 +1926,17 @@ bring_up(void)
  	hakios_say("syna: the bus at %u Hz (asked %u) from a %u Hz source (select %u), FIFO %u words\n",
  	    se_source_hz / ((se_source_hz + spi_hz - 1) / spi_hz), spi_hz, se_source_hz, se_clock_select, fifo_depth);
  
@@ -561,9 +435,3 @@ index 436017e..28ca009 100644
  	/* reset: synaptics,reset-active-ms 10, then the chip starts and announces itself (reset-delay-ms 200) */
  	gpio_set(PIN_RESET, false);
  	sleep_ms(10);
-+	gpio_diag_dump3("before reset release (reset low)");
- 	gpio_set(PIN_RESET, true);
-+	gpio_diag_dump3("after reset release");
- 	show_pins("reset released");
- 	hakios_say("syna: interrupt line %s after the reset\n", wait_for_int(300) ? "low" : "never low");
- 	tcm_hz = spi_hz;
