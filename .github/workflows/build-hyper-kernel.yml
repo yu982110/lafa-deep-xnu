@@ -22,7 +22,7 @@ jobs:
           (cd hyper && python3 tools/boards.py check && python3 tools/boards.py gen && ls build/boards)
       - name: tools
         run: |
-          brew install python@3.12 gawk llvm xz || true
+          brew install python@3.12 gawk llvm xz autoconf automake libtool || true
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
           xcodebuild -version; xcrun --sdk iphoneos --show-sdk-path; sw_vers; df -h /
