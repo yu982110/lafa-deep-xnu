@@ -1,8 +1,25 @@
 diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
-index 436017e..92ff7f4 100644
+index 436017e..28ca009 100644
 --- a/drivers/board/synaptics.c
 +++ b/drivers/board/synaptics.c
-@@ -90,8 +90,8 @@ sleep_ms(uint32_t ms)
+@@ -33,6 +33,7 @@
+ #include <mach/vm_param.h>
+ #include <pexpert/pexpert.h>
+ #include <sys/board/input.h>
++#include <sys/errno.h>
+ #include "log.h"          /* (iOS 27 track) the loader's log at once: the kernel's ring is overwritten */
+ #include <sys/systm.h>
+ #include <vm/vm_kern.h>
+@@ -59,6 +60,8 @@ wr(vm_offset_t address, uint32_t value)
+ 	*(volatile uint32_t *)address = value;
+ }
+ 
++#include "spmi.h"         /* the shared SPMI arbiter helpers: PMH0110 pad9 AVDD on lafa */
++
+ static void
+ sleep_us(uint32_t us)
+ {
+@@ -90,8 +93,8 @@ sleep_ms(uint32_t ms)
  #define PIN_MOSI                49
  #define PIN_CLK                 50
  #define PIN_CS                  51
@@ -13,7 +30,7 @@ index 436017e..92ff7f4 100644
  #define PIN_INT                 158     /* low = the chip has something to say (synaptics,irq-on-state = 0) */
  #define PIN_FUNCTION_SPI        1       /* "qup4_se0" */
  
-@@ -124,6 +124,33 @@ gpio_get(unsigned pin)
+@@ -124,6 +127,33 @@ gpio_get(unsigned pin)
  	return rd(GPIO_IO(pin)) & 1;
  }
  
@@ -47,7 +64,7 @@ index 436017e..92ff7f4 100644
  static void
  gpio_output(unsigned pin, bool high, unsigned pull, unsigned ma)
  {
-@@ -162,7 +189,7 @@ static bool rsc_v3;
+@@ -162,7 +192,7 @@ static bool rsc_v3;
  #define VRM_ENABLE              4
  #define VRM_MODE                8
  #define VRM_MODE_LDO_HPM        7
@@ -56,7 +73,119 @@ index 436017e..92ff7f4 100644
  
  struct cmd_db_slave {
  	uint16_t id, header_offset, data_offset, count, version, reserved[3];
-@@ -452,6 +479,18 @@ geni_spi_init(uint32_t hz)
+@@ -283,6 +313,111 @@ io_supply_on(void)
+ 	return true;
+ }
+ 
++
++/*
++ * lafa touch AVDD: PMH0110 pad9, a PMIC GPIO switched on over SPMI (lafa DT: avdd-gpio = <pmh0110_gpios 9 1>).
++ * The old working K90 lafa driver's lafa_avdd_on(): ppid 0x390 (PMH0110 slave 3, peripheral 0x90), pad 9's
++ * registers at 0x8800 + (9-1)*0x100 = 0x9000; the same register values and order.  Only the bus access uses
++ * ios-hyper's shared spmi.h helpers, with every transfer checked and the bus lock held, instead of the old
++ * driver's private arbiter code.  The current TLMM GPIO66 output and the RPMh I/O supply L4B_E0 are untouched.
++ */
++#define PMH0110_AVDD_PPID       0x390u
++#define PMH0110_AVDD_PAD        0x9000u
++
++static int
++lafa_pmh0110_avdd_on(void)
++{
++	struct hakios_spmi arb;
++	uint32_t n, channel = 0xffffffffu;
++	vm_offset_t obs, wrch;
++	uint8_t type[2] = { 0, 0 }, rb[4] = { 0, 0, 0, 0 };
++	const char *problem;
++	bool lv;
++
++	if (!hakios_spmi_map(&arb) || arb.map == 0 || (arb.version >> 28) != 8) {
++		hakios_say("syna: AVDD: no v8 SPMI arbiter\n");
++		return ENODEV;
++	}
++	for (n = 0; n < arb.channels; n++) {
++		uint32_t map = hakios_spmi_channel_map(&arb, n);
++
++		if (SPMI_ID_OF(map) == PMH0110_AVDD_PPID) {
++			hakios_say("syna: AVDD: ppid %#x channel %u map %#x owner %u\n", PMH0110_AVDD_PPID, n, map,
++			    hakios_spmi_channel_owner(&arb, n));
++			if (hakios_spmi_channel_owner(&arb, n) == arb.system) {
++				channel = n;
++				break;
++			}
++		}
++	}
++	if (channel == 0xffffffffu) {
++		hakios_say("syna: AVDD: no APPS-owned channel for ppid %#x\n", PMH0110_AVDD_PPID);
++		return ENODEV;
++	}
++	obs = hakios_spmi_observer(&arb, channel);
++	wrch = hakios_spmi_map_write(&arb, channel);
++	if (obs == 0 || wrch == 0) {
++		hakios_say("syna: AVDD: cannot map SPMI channel %u\n", channel);
++		return ENOMEM;
++	}
++	hakios_spmi_lock();
++	problem = hakios_spmi_read(obs, PMH0110_AVDD_PAD + 4, type, 2);
++	hakios_spmi_unlock();
++	if (problem != NULL) {
++		hakios_say("syna: AVDD: pad9 type read: %s\n", problem);
++		return EIO;
++	}
++	lv = type[1] >= 0x10u && type[1] <= 0x15u;
++	hakios_say("syna: AVDD: PMH0110 gpio9 type %#x subtype %#x (%s)\n", type[0], type[1], lv ? "LV/MV" : "standard");
++
++#define LAFA_AVDD_WR(reg, val) do { \
++	hakios_spmi_lock(); \
++	problem = hakios_spmi_write(wrch, (uint8_t)(reg), (uint8_t)(val)); \
++	hakios_spmi_unlock(); \
++	if (problem != NULL) { \
++		hakios_say("syna: AVDD: write %#x=%#x: %s\n", (uint8_t)(reg), (uint8_t)(val), problem); \
++		return EIO; \
++	} \
++} while (0)
++
++	/* pmic_gpio_direction_output(9, 1), power-source 1, strength 2, CMOS, pull disabled; LV/MV branch as old log */
++	LAFA_AVDD_WR(PMH0110_AVDD_PAD + 0x41u, 0x01);      /* DIG_VIN_CTL: power source 1 */
++	LAFA_AVDD_WR(PMH0110_AVDD_PAD + 0x42u, 0x05);      /* DIG_PULL_CTL: pull disabled */
++	LAFA_AVDD_WR(PMH0110_AVDD_PAD + 0x45u, 0x02);      /* DIG_OUT_CTL: CMOS, strength 2 */
++	LAFA_AVDD_WR(PMH0110_AVDD_PAD + 0x43u, 0x00);      /* DIG_IN_CTL: no dtest */
++	if (lv) {
++		LAFA_AVDD_WR(PMH0110_AVDD_PAD + 0x40u, 0x01);  /* MODE_CTL: digital output */
++		LAFA_AVDD_WR(PMH0110_AVDD_PAD + 0x4au, 0x00);  /* LV/MV analog pass-through: atest 1 */
++		LAFA_AVDD_WR(PMH0110_AVDD_PAD + 0x44u, 0x80);  /* DIG_OUT_SOURCE_CTL: high, normal */
++	} else {
++		LAFA_AVDD_WR(PMH0110_AVDD_PAD + 0x40u, 0x11);  /* MODE_CTL: output, normal, value 1 */
++	}
++	LAFA_AVDD_WR(PMH0110_AVDD_PAD + 0x46u, 0x80);      /* EN_CTL: master enable */
++#undef LAFA_AVDD_WR
++	sleep_ms(5);
++	hakios_spmi_lock();
++	problem = hakios_spmi_read(obs, PMH0110_AVDD_PAD + 0x40u, &rb[0], 1);
++	if (problem == NULL) {
++		problem = hakios_spmi_read(obs, PMH0110_AVDD_PAD + 0x44u, &rb[1], 1);
++	}
++	if (problem == NULL) {
++		problem = hakios_spmi_read(obs, PMH0110_AVDD_PAD + 0x46u, &rb[2], 1);
++	}
++	if (problem == NULL) {
++		problem = hakios_spmi_read(obs, PMH0110_AVDD_PAD + 0x10u, &rb[3], 1);
++	}
++	hakios_spmi_unlock();
++	hakios_say("syna: AVDD: on: MODE_CTL %#x OUT_SRC %#x EN_CTL %#x RT_STS %#x%s\n", rb[0], rb[1], rb[2], rb[3],
++	    problem != NULL ? problem : "");
++	if (problem != NULL || rb[0] != (lv ? 0x01u : 0x11u) || !(rb[2] & 0x80u)) {
++		if (problem == NULL) {
++			hakios_say("syna: AVDD: readback not as written (MODE_CTL %#x EN_CTL %#x)\n", rb[0], rb[2]);
++		}
++		return EIO;
++	}
++	return 0;
++}
++
+ /* ---- clocks (GCC): QUPv3 wrapper 4, serial engine 0 --------------------------------------------- */
+ 
+ #define GCC_PHYS                0x00100000UL
+@@ -452,6 +587,18 @@ geni_spi_init(uint32_t hz)
  	 * FIFO anyway, for another look.
  	 */
  	fifo_disabled = (rd(GENI_IF_DISABLE_RO) & 1) != 0;
@@ -75,7 +204,7 @@ index 436017e..92ff7f4 100644
  	if (fifo_disabled) {
  		uint32_t fifo = 0;
  
-@@ -1405,45 +1444,146 @@ tcm_talk(void)
+@@ -1405,45 +1552,146 @@ tcm_talk(void)
   * index 4, classification 4, x 16, y 16, z 16, x width 8, y width 8. Bit fields LSB first, here all on byte
   * boundaries. Positions are in the application info's max x by max y (1200 by 2608, the panel's pixels).
   */
@@ -202,13 +331,13 @@ index 436017e..92ff7f4 100644
 +				}
 +				idx = end_of_foreach;
 +			}
-+		}
-+		if (obj > 64) {
-+			break;
  		}
 -		x = touch_scale(MIN(x, touch_max_x - 1), touch_max_x);
 -		y = touch_scale(MIN(y, touch_max_y - 1), touch_max_y);
 -		seen[finger] = true;
++		if (obj > 64) {
++			break;
++		}
 +	}
 +
 +	for (uint32_t id = 0; id < TOUCH_FINGERS; id++) {
@@ -241,7 +370,7 @@ index 436017e..92ff7f4 100644
  	}
  	for (uint32_t f = 0; f < TOUCH_FINGERS; f++) {
  		if (touch_down[f] && !seen[f]) {
-@@ -1496,12 +1636,80 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1496,12 +1744,80 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  {
  	uint32_t len, logged = 0, reports = 0, failed = 0, released = 0, said_released = 0;
  	uint64_t last_report = 0;
@@ -324,7 +453,7 @@ index 436017e..92ff7f4 100644
  		for (uint32_t f = 0; f < TOUCH_FINGERS; f++) {
  			any_down |= touch_down[f];
  		}
-@@ -1512,11 +1720,20 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1512,11 +1828,20 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  				    "reads failed)\n", TOUCH_STALE_MS, released, failed);
  			}
  		}
@@ -345,7 +474,7 @@ index 436017e..92ff7f4 100644
  		if (code == TCM_REPORT_TOUCH) {
  			last_report = touch_now_ms();
  			touch_report(tcm_in + 4, len, &logged);
-@@ -1525,7 +1742,16 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1525,7 +1850,16 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  			}
  		} else if (code < 0) {
  			failed++;
@@ -362,7 +491,7 @@ index 436017e..92ff7f4 100644
  		}
  	}
  }
-@@ -1542,21 +1768,40 @@ touch_start(void)
+@@ -1542,21 +1876,40 @@ touch_start(void)
  	}
  	/* application info: 16 bytes of sizes, the 16-byte customer config id, then max x and max y */
  	if (tcm_command(TCM_CMD_GET_APP_INFO, NULL, 0, &len) == TCM_STATUS_OK && len >= 36) {
@@ -414,7 +543,21 @@ index 436017e..92ff7f4 100644
  	}
  	if (kernel_thread_start(touch_thread, NULL, &thread) == KERN_SUCCESS) {
  		thread_deallocate(thread);
-@@ -1683,7 +1928,9 @@ bring_up(void)
+@@ -1680,10 +2033,23 @@ bring_up(void)
+ 	hakios_say("syna: the bus at %u Hz (asked %u) from a %u Hz source (select %u), FIFO %u words\n",
+ 	    se_source_hz / ((se_source_hz + spi_hz - 1) / spi_hz), spi_hz, se_source_hz, se_clock_select, fifo_depth);
+ 
++	/* lafa AVDD: PMH0110 pad9 over SPMI (old working order: AVDD on -> 50 ms -> reset release) */
++	if (iovdd) {
++		int avdd_err = lafa_pmh0110_avdd_on();
++
++		if (avdd_err != 0) {
++			hakios_say("syna: PMH0110 pad9 AVDD on failed (%d); stopping here\n", avdd_err);
++			return;
++		}
++		sleep_ms(50);
++	}
++
  	/* reset: synaptics,reset-active-ms 10, then the chip starts and announces itself (reset-delay-ms 200) */
  	gpio_set(PIN_RESET, false);
  	sleep_ms(10);
