@@ -398,23 +398,25 @@ card_link_setup(uint64_t sink)
  * command ring, and the registers that point at them */
 #define CTX                     44u
 #define CHANNELS                128u
-#define EVENT_RINGS             2u
+#define MAX_g_event_rings         4u
+static uint32_t g_event_rings = 2;             /* pcie_evrings=N */
+static uint32_t g_erindex = 1;                 /* pcie_er=N: event ring of channels 20/21 (WCN7750 vendor config: 2 or 3) */
 #define ELEMENT                 16u
 #define CMD_ELEMENTS            8u
-static const uint32_t ev_len[EVENT_RINGS] = { 32 * ELEMENT, 256 * ELEMENT };
+static const uint32_t ev_len[MAX_g_event_rings] = { 32 * ELEMENT, 256 * ELEMENT, 64 * ELEMENT, 64 * ELEMENT };
 static uint8_t *ctx_va;
-static uint64_t ctx_pa, ev_pa[EVENT_RINGS], cmd_pa;
+static uint64_t ctx_pa, ev_pa[MAX_g_event_rings], cmd_pa;
 
 static void
 contexts(uint64_t pa)
 {
-	uint32_t ev_off = CHANNELS * CTX, cmd_off = ev_off + EVENT_RINGS * CTX, cur = (cmd_off + CTX + 4095) & ~4095u;
-	uint64_t ev_base[EVENT_RINGS], cmd_base, v64;
+	uint32_t ev_off = CHANNELS * CTX, cmd_off = ev_off + g_event_rings * CTX, cur = (cmd_off + CTX + 4095) & ~4095u;
+	uint64_t ev_base[MAX_g_event_rings], cmd_base, v64;
 	uint32_t erdb, v32;
 
 #define W32(at, v) do { v32 = (v); memcpy(ctx_va + (at), &v32, 4); } while (0)
 #define W64(at, v) do { v64 = (v); memcpy(ctx_va + (at), &v64, 8); } while (0)
-	for (uint32_t i = 0; i < EVENT_RINGS; i++) {
+	for (uint32_t i = 0; i < g_event_rings; i++) {
 		uint32_t at = ev_off + i * CTX;
 
 		ev_base[i] = ev_pa[i] = pa + cur;
@@ -449,9 +451,9 @@ contexts(uint64_t pa)
 	wr(bar + 0x9c, 0);
 	wr(bar + 0xa0, UINT32_MAX);
 	wr(bar + 0xa4, 0);
-	wr(bar + 0x10, (rd(bar + 0x10) & ~0xffff0000u) | EVENT_RINGS << 16);
+	wr(bar + 0x10, (rd(bar + 0x10) & ~0xffff0000u) | g_event_rings << 16);
 	erdb = rd(bar + 0x20);
-	for (uint32_t i = 0; erdb + 8 * EVENT_RINGS <= BAR_MAP && i < EVENT_RINGS; i++) {
+	for (uint32_t i = 0; erdb + 8 * g_event_rings <= BAR_MAP && i < g_event_rings; i++) {
 		wr(bar + erdb + 8 * i, (uint32_t)(ev_base[i] + ev_len[i] - ELEMENT));
 		wr(bar + erdb + 8 * i + 4, (uint32_t)((ev_base[i] + ev_len[i] - ELEMENT) >> 32));
 	}
@@ -461,11 +463,11 @@ contexts(uint64_t pa)
 static unsigned
 events_ack(void)
 {
-	static uint64_t acked[EVENT_RINGS];
+	static uint64_t acked[MAX_EVENT_RINGS];
 	uint32_t erdb = rd(bar + 0x20);
 	unsigned moved = 0;
 
-	for (unsigned r = 0; r < EVENT_RINGS; r++) {
+	for (unsigned r = 0; r < g_event_rings; r++) {
 		uint8_t *c = ctx_va + CHANNELS * CTX + r * CTX;
 		uint64_t base, len, rp, wp;
 
@@ -775,7 +777,7 @@ struct ring {
 static LCK_GRP_DECLARE(ipcr_lock_group, "mhi-ipcr");
 static LCK_MTX_DECLARE(ul_lock, &ipcr_lock_group);      /* channel 20's ring and buffers, written by any sender */
 static struct ring cmd, ul, dl;
-static uint64_t ev_local[EVENT_RINGS];
+static uint64_t ev_local[MAX_EVENT_RINGS];
 static uint8_t *dl_buffer[IPCR_ELEMENTS], *ul_buffer[IPCR_ELEMENTS];
 static uint64_t dl_buffer_pa[IPCR_ELEMENTS], ul_buffer_pa[IPCR_ELEMENTS];
 static uint8_t dl_at[IPCR_ELEMENTS];            /* which buffer each element of channel 21's ring holds */
@@ -923,7 +925,7 @@ static bool
 channel(struct ring *r, uint32_t number, uint32_t type)
 {
 	uint8_t *c = ctx_va + number * CTX;
-	uint32_t chcfg = 1u | 2u << 8, erindex = 1, before = commands_done;
+	uint32_t chcfg = 1u | 2u << 8, erindex = g_erindex, before = commands_done;
 	uint64_t start;
 
 	r->elements = IPCR_ELEMENTS;
@@ -939,14 +941,19 @@ channel(struct ring *r, uint32_t number, uint32_t type)
 	put64(c + 20, IPCR_ELEMENTS * ELEMENT);
 	put64(c + 28, r->pa);
 	put64(c + 36, r->pa);
-	ring_put(&cmd, ctx_va + CHANNELS * CTX + EVENT_RINGS * CTX + 36, 0, 0, number << 24 | PKT_START_CHAN << 16);
+	ring_put(&cmd, ctx_va + CHANNELS * CTX + g_event_rings * CTX + 36, 0, 0, number << 24 | PKT_START_CHAN << 16);
 	printf("pcie: step 8: channel %u: cmd wp %#llx, before: ev wp0 %#llx wp1 %#llx local0 %#llx local1 %#llx cmdctx-wp %#llx\n",
 	    number, cmd.wp, get64(ctx_va + CHANNELS * CTX + 28), get64(ctx_va + CHANNELS * CTX + CTX + 28),
-	    ev_local[0], ev_local[1], get64(ctx_va + CHANNELS * CTX + EVENT_RINGS * CTX + 36));
+	    ev_local[0], ev_local[1], get64(ctx_va + CHANNELS * CTX + g_event_rings * CTX + 36));
 	doorbell(MHI_CRDB, cmd.wp);
 	for (start = uptime_ms(); commands_done == before && uptime_ms() - start < 2000;) {
-		unsigned m0 = events(0), m1 = events(1);
+		unsigned m0 = 0, m1 = 0;
 		static unsigned lastp;
+		for (unsigned r = 0; r < g_event_rings; r++) {
+			unsigned mv = events(r);
+			if (r == 0) m0 = mv;
+			if (r == 1) m1 = mv;
+		}
 		if (m0 + m1) {
 			printf("pcie: step 8: channel %u: events moved %u+%u (ev wp0 %#llx wp1 %#llx completion code %u)\n", number, m0, m1,
 			    get64(ctx_va + CHANNELS * CTX + 28), get64(ctx_va + CHANNELS * CTX + CTX + 28), commands_done);
@@ -981,7 +988,8 @@ static void
 ipcr_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	for (;;) {
-		unsigned moved = events(0) + events(1);
+		unsigned moved = 0;
+		for (unsigned r = 0; r < g_event_rings; r++) moved += events(r);
 		annibale_qrtr_fresh();
 		uint32_t to_ms = (moved != 0) ? 2 : 10;
 		assert_wait_timeout((event_t)&dl, THREAD_UNINT, to_ms, NSEC_PER_MSEC);
@@ -994,11 +1002,16 @@ mhi_pcie_ipcr(void)
 {
 	thread_t thread;
 
+	{
+		uint32_t v = 0;
+		if (PE_parse_boot_argn("pcie_evrings", &v, sizeof(v)) && v >= 1 && v <= MAX_EVENT_RINGS) g_event_rings = v;
+		if (PE_parse_boot_argn("pcie_er", &v, sizeof(v)) && v < g_event_rings) g_erindex = v;
+	}
 	cmd.va = ctx_va + (cmd_pa - ctx_pa);
 	cmd.pa = cmd_pa;
 	cmd.elements = CMD_ELEMENTS;
-	cmd.wp = get64(ctx_va + CHANNELS * CTX + EVENT_RINGS * CTX + 36);
-	for (unsigned r = 0; r < EVENT_RINGS; r++) {
+	cmd.wp = get64(ctx_va + CHANNELS * CTX + g_event_rings * CTX + 36);
+	for (unsigned r = 0; r < g_event_rings; r++) {
 		uint64_t device = get64(ctx_va + CHANNELS * CTX + r * CTX + 28);
 
 		ev_local[r] = device;
@@ -1008,6 +1021,9 @@ mhi_pcie_ipcr(void)
 	}
 	printf("pcie: step 8: MHI state %u, execution environment %u; event rings at %#llx %#llx, command ring %#llx\n",
 	    (rd(bar + 0x48) >> 8) & 0xff, rd(bar + rd(bar + 0x28) + 0x28), ev_local[0], ev_local[1], cmd.wp);
+	printf("pcie: step 8: MHI regs: len %#x cfg %#x chdboff %#x erdboff %#x bhioff %#x bhieoff %#x crdb %#x; event rings %u erindex %u\n",
+	    rd(bar + 0x00), rd(bar + 0x10), rd(bar + 0x18), rd(bar + 0x20), rd(bar + 0x28), rd(bar + 0x2c), rd(bar + 0x70),
+	    g_event_rings, g_erindex);
 	for (unsigned i = 0; i < IPCR_ELEMENTS; i++) {
 		dl_buffer[i] = dma_alloc(IPCR_BUFFER, &dl_buffer_pa[i]);
 		ul_buffer[i] = dma_alloc(IPCR_BUFFER, &ul_buffer_pa[i]);
