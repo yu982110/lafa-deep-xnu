@@ -116,10 +116,10 @@ uint32_t mhi_boot_step(MhiBoot *m)
         return mhi_boot_step(m);
     }
     case MhiWaitMission:
+        /* WCN7750 boots into AMSS the same way WCN7850 does: EE 1 (SBL) -> EE 2 (AMSS), announced by an EE_EVENT and
+         * visible in BHI_EXECENV. (The earlier accept of EE=1+M0 was wrong: it let step 8 ring the command doorbell
+         * before AMSS was up, which lost the START_CHAN or crashed it.) */
         if (ee == MhiEeAmss || ee == MhiEeWfw) m->phase = MhiDone;
-        /* lafa WCN7750: after the image the device goes to MHI state M0 (2) but its execution environment stays 1
-         * (the EE numbering differs from WCN7850's PBL 0 / SBL 1 / AMSS 2). Accept M0 + the BHIe success status. */
-        else if (m->state == MhiStateM0 && ee == MhiEeSbl && (m->last_status >> 30) == MHI_XFER_SUCCESS) m->phase = MhiDone;
         return m->phase;
     default:
         return m->phase;
