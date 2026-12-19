@@ -1,5 +1,5 @@
 diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
-index 436017e..c9f44f5 100644
+index 436017e..fce55c0 100644
 --- a/drivers/board/synaptics.c
 +++ b/drivers/board/synaptics.c
 @@ -33,6 +33,7 @@
@@ -170,7 +170,7 @@ index 436017e..c9f44f5 100644
  	if (fifo_disabled) {
  		uint32_t fifo = 0;
  
-@@ -1405,45 +1525,154 @@ tcm_talk(void)
+@@ -1405,45 +1525,146 @@ tcm_talk(void)
   * index 4, classification 4, x 16, y 16, z 16, x width 8, y width 8. Bit fields LSB first, here all on byte
   * boundaries. Positions are in the application info's max x by max y (1200 by 2608, the panel's pixels).
   */
@@ -231,26 +231,18 @@ index 436017e..c9f44f5 100644
 +	uint32_t status[TOUCH_OBJECTS_MAX], xs[TOUCH_OBJECTS_MAX], ys[TOUCH_OBJECTS_MAX];
 +	uint32_t idx = 0, off = 0, obj = 0, next = 0, objects = 0, active_objects = 0, end_of_foreach = 0;
 +	bool active_only = false, have_count = false, seen[TOUCH_FINGERS] = { false };
-+	/* temporary read-only raw-report capture for the ghost-finger audit; parsing below is unchanged */
-+	static uint32_t touch_raw_dumps;
  
 -	for (uint32_t i = 0; i < count; i++) {
 -		const uint8_t *o = data + TOUCH_OBJECTS_AT + 1 + TOUCH_OBJECT_SIZE * i;
 -		uint32_t finger = o[0] & 0xf, kind = o[0] >> 4, x = o[1] | o[2] << 8, y = o[3] | o[4] << 8;
-+	if (touch_raw_dumps < 160) {
-+		hakios_say("syna: touch: raw #%u len=%u\n", touch_raw_dumps, length);
-+		hexdump("syna: touch: raw", data, MIN(length, 64));
-+		touch_raw_dumps++;
-+	}
- 
--		if (o + TOUCH_OBJECT_SIZE > data + length || finger >= TOUCH_FINGERS || kind == 0) {
 +	for (uint32_t i = 0; i < TOUCH_OBJECTS_MAX; i++) {
 +		status[i] = xs[i] = ys[i] = 0;
 +	}
 +	while (idx < touch_config_len) {
 +		uint8_t c = touch_config[idx++];
 +		uint32_t bits, v;
-+
+ 
+-		if (o + TOUCH_OBJECT_SIZE > data + length || finger >= TOUCH_FINGERS || kind == 0) {
 +		if (c == 0x00) {
 +			break;
 +		} else if (c == 0x01 || c == 0x02) {         /* for each active object / for each object */
@@ -280,11 +272,8 @@ index 436017e..c9f44f5 100644
 +			continue;
 +		} else if (c == 0x04) {                      /* pad to the next byte */
 +			off = (off + 7) / 8 * 8;
- 			continue;
- 		}
--		x = touch_scale(MIN(x, touch_max_x - 1), touch_max_x);
--		y = touch_scale(MIN(y, touch_max_y - 1), touch_max_y);
--		seen[finger] = true;
++			continue;
++		}
 +		if (idx >= touch_config_len) {
 +			break;
 +		}
@@ -319,8 +308,11 @@ index 436017e..c9f44f5 100644
 +
 +		/* finger, glove, stylus, eraser, small object */
 +		if (status[id] < 1 || status[id] > 5 || id >= touch_objects_max) {
-+			continue;
-+		}
+ 			continue;
+ 		}
+-		x = touch_scale(MIN(x, touch_max_x - 1), touch_max_x);
+-		y = touch_scale(MIN(y, touch_max_y - 1), touch_max_y);
+-		seen[finger] = true;
 +		rx = xs[id];
 +		ry = ys[id];
 +		x = touch_scale(MIN(rx, touch_raw_max_x), touch_raw_max_x);
@@ -344,7 +336,7 @@ index 436017e..c9f44f5 100644
  	}
  	for (uint32_t f = 0; f < TOUCH_FINGERS; f++) {
  		if (touch_down[f] && !seen[f]) {
-@@ -1497,7 +1726,7 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1497,7 +1718,7 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  	uint32_t len, logged = 0, reports = 0, failed = 0, released = 0, said_released = 0;
  	uint64_t last_report = 0;
  
@@ -353,7 +345,7 @@ index 436017e..c9f44f5 100644
  	for (;;) {
  		int code;
  		bool any_down = false;
-@@ -1512,6 +1741,11 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1512,6 +1733,11 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  				    "reads failed)\n", TOUCH_STALE_MS, released, failed);
  			}
  		}
@@ -365,7 +357,7 @@ index 436017e..c9f44f5 100644
  		if (gpio_get(PIN_INT)) {
  			sleep_ms(2);
  			continue;
-@@ -1527,6 +1761,7 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1527,6 +1753,7 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
  			failed++;
  			sleep_ms(2);
  		}
@@ -373,7 +365,7 @@ index 436017e..c9f44f5 100644
  	}
  }
  
-@@ -1542,21 +1777,40 @@ touch_start(void)
+@@ -1542,21 +1769,40 @@ touch_start(void)
  	}
  	/* application info: 16 bytes of sizes, the 16-byte customer config id, then max x and max y */
  	if (tcm_command(TCM_CMD_GET_APP_INFO, NULL, 0, &len) == TCM_STATUS_OK && len >= 36) {
@@ -425,7 +417,7 @@ index 436017e..c9f44f5 100644
  	}
  	if (kernel_thread_start(touch_thread, NULL, &thread) == KERN_SUCCESS) {
  		thread_deallocate(thread);
-@@ -1680,6 +1934,17 @@ bring_up(void)
+@@ -1680,6 +1926,17 @@ bring_up(void)
  	hakios_say("syna: the bus at %u Hz (asked %u) from a %u Hz source (select %u), FIFO %u words\n",
  	    se_source_hz / ((se_source_hz + spi_hz - 1) / spi_hz), spi_hz, se_source_hz, se_clock_select, fifo_depth);
  
