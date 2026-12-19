@@ -43,7 +43,7 @@ jobs:
         if: always()
         run: |
           mkdir -p out/artifact
-          cp ../xnu-12377-hakios/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837 out/artifact/ 2>/dev/null || true
+          cp ../xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 out/artifact/ 2>/dev/null || cp ../xnu-12377-hakios/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837 out/artifact/ 2>/dev/null || true
           cp hyper/out/kernel-build.log out/artifact/ 2>/dev/null || true
           ls -lh out/artifact
       - uses: actions/upload-artifact@v4
