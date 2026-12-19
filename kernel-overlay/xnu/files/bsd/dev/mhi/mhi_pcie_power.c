@@ -566,6 +566,15 @@ clocks_on(void)
 	sleep_us(10);
 	wr(g + GCC_BRANCH_VOTE, rd(g + GCC_BRANCH_VOTE) | 0x6f);
 	wr(g + GCC_BRANCH_VOTE2, rd(g + GCC_BRANCH_VOTE2) | (1u << 12) | (1u << 19) | (1u << 22));
+	{
+		uint32_t phyaux = 0;
+
+		if (PE_parse_boot_argn("pcie_phyaux", &phyaux, sizeof(phyaux)) && phyaux != 0) {
+			wr(g + 0x52018, rd(g + 0x52018) | (1u << 31));   /* gcc_pcie_0_phy_aux_clk (halt 0x6b054, enable_reg 0x52018 BIT31) */
+			printf("pcie: power: phy_aux branch voted (0x52018 bit31 -> %#010x, CBCR 0x6b054=%#010x)\n",
+			    rd(g + 0x52018), rd(g + 0x6b054));
+		}
+	}
 	for (unsigned i = 0; i < sizeof(branches) / sizeof(branches[0]); i++) {
 		if (!poll(g + branches[i], CBCR_CLK_OFF, 0, 10, 1000, "a PCIe clock branch starting")) {
 			printf("pcie: power: the branch at GCC %#x stays off\n", branches[i]);
@@ -595,7 +604,13 @@ static void
 parf_setup(void)
 {
 	vm_offset_t p = w->parf;
+	uint32_t parfmode = 1;
 
+	(void)PE_parse_boot_argn("pcie_parf", &parfmode, sizeof(parfmode));
+	if (parfmode == 0) {
+		printf("pcie: power: parf_setup skipped (pcie_parf=0: the boot loader's PARF state is left alone)\n");
+		return;
+	}
 	/* lafa values from the vendor's msm_pcie_enable_link()/msm_pcie_disable_dbi_mirroring(): dm_core is 0x4_00000000,
 	 * iatu is 0x4_10000000, SYS_CTRL 0x365e, MHI_CLOCK_RESET_CTRL bit 4 cleared, no AXI write halt. */
 	wr(p + 0x1000, 0x4);                                    /* DEVICE_TYPE: root complex */
@@ -611,6 +626,11 @@ parf_setup(void)
 	wr(p + 0x35c, 0x80000000);
 	wr(p + 0x1a8, rd(p + 0x1a8) & ~(1u << 31));             /* AXI_MSTR_WR_ADDR_HALT: no halt (wr_halt_size 0) */
 	wr(p + 0x2c48, rd(p + 0x2c48) & ~1u);                   /* vendor CESTA_CLKREQ_SEL off (qcom,pcie-clkreq-offset) */
+	if (parfmode == 2) {
+		wr(p + 0x174, rd(p + 0x174) | (1u << 4));       /* K90/mainline: MHI_CLOCK_RESET_CTRL BYPASS */
+		wr(p + 0x1a8, rd(p + 0x1a8) | (1u << 31));      /* K90/mainline: AXI_MSTR_WR_ADDR_HALT_V2 EN */
+		printf("pcie: power: parf_setup K90-style (MHI bit4 set, AXI halt bit31 set)\n");
+	}
 }
 
 /* ---- G: the PHY --------------------------------------------------------------------------------- */
@@ -682,6 +702,26 @@ root_port_setup(uint32_t stop)
 #define DBI_LINKCTRLSTATUS      0x80
 #define LINK_ACTIVE             (1u << 29)
 
+static void
+cesta_load_sm(vm_offset_t sm)
+{
+	static const uint32_t sm_seq[13] = {
+		0x1c018081, 0x70074002, 0x50028000, 0x28007003, 0x80804002, 0x70021c01, 0x18002802,
+		0x70005000, 0x10004000, 0x80814002, 0x18001c01, 0x1c018080, 0x1000,
+	};
+	static const uint32_t branch_seq[7] = { 0x04, 0x1c, 0x24, 0x2c, 0x00, 0x00, 0x00 };
+
+	for (unsigned i = 0; i < sizeof(sm_seq) / sizeof(sm_seq[0]); i++) {
+		wr(sm + 4u * i, sm_seq[i]);
+	}
+	for (unsigned i = 0; i < sizeof(branch_seq) / sizeof(branch_seq[0]); i++) {
+		wr(sm + 0x1000u + 4u * i, branch_seq[i]);
+	}
+	wr(sm + 0x1090u, rd(sm + 0x1090u) | 1u);
+	printf("pcie: power: CESTA SM sequence loaded & started (0x1040=%#010x 0x1048=%#010x 0x1090=%#010x)\n",
+	    rd(sm + 0x1040), rd(sm + 0x1048), rd(sm + 0x1090));
+}
+
 bool
 mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 {
@@ -697,6 +737,19 @@ mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 	if (rsc == 0 || cmd_db == 0 || tcsr == 0) {
 		printf("pcie: power: the RSC, command database or TCSR cannot be mapped\n");
 		return false;
+	}
+	{
+		uint32_t cesta = 0;
+
+		if (PE_parse_boot_argn("pcie_cesta", &cesta, sizeof(cesta)) && cesta != 0) {
+			vm_offset_t sm = ml_io_map(0x01d07000UL, 0x7000UL);
+
+			if (sm != 0) {
+				cesta_load_sm(sm);
+			} else {
+				printf("pcie: power: pcie_sm cannot be mapped\n");
+			}
+		}
 	}
 	printf("pcie: power: A: GPLL0 %s; RSC version %u.%u\n",
 	    (rd(w->gcc + GCC_GPLL0_MODE) & (1u << 31)) ? "locked" : "NOT locked",
