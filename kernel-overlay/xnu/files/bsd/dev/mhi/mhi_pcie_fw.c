@@ -404,6 +404,7 @@ static uint32_t g_erindex = 1;                 /* pcie_er=N: event ring of chann
 static uint32_t g_tme = 0;                     /* pcie_tme=1: BHIe table covers the image after the SBL (WCN7750 tme_supported_image) */
 static uint32_t g_claim = 1;                   /* pcie_claim=0: skip START_CHAN/channels (isolation) */
 static uint32_t g_wake = 1;                    /* pcie_wake=0: skip the wake doorbell */
+static uint32_t g_erdb = 1;                    /* pcie_erdb=0: skip event ring doorbells (isolation) */
 #define ELEMENT                 16u
 #define CMD_ELEMENTS            8u
 static const uint32_t ev_len[MAX_EVENT_RINGS] = { 32 * ELEMENT, 256 * ELEMENT, 32 * ELEMENT, 256 * ELEMENT };
@@ -484,8 +485,10 @@ events_ack(void)
 		wp = rp == base ? base + len - ELEMENT : rp - ELEMENT;
 		memcpy(c + 36, &wp, 8);
 		__builtin_arm_dsb(0xf);
-		wr(bar + erdb + 8 * r, (uint32_t)wp);
-		wr(bar + erdb + 8 * r + 4, (uint32_t)(wp >> 32));
+		if (g_erdb) {
+			wr(bar + erdb + 8 * r, (uint32_t)wp);
+			wr(bar + erdb + 8 * r + 4, (uint32_t)(wp >> 32));
+		}
 		moved++;
 	}
 	return moved;
@@ -672,6 +675,7 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 		if (PE_parse_boot_argn("pcie_evrings", &v, sizeof(v)) && v >= 1 && v <= MAX_EVENT_RINGS) g_event_rings = v;
 		if (PE_parse_boot_argn("pcie_er", &v, sizeof(v)) && v < g_event_rings) g_erindex = v;
 		if (PE_parse_boot_argn("pcie_tme", &v, sizeof(v))) g_tme = v;
+		if (PE_parse_boot_argn("pcie_erdb", &v, sizeof(v))) g_erdb = v ? 1 : 0;
 		printf("pcie: step 7: MHI event rings %u, IPCR event ring index %u, tme %u (pcie_evrings/pcie_er/pcie_tme)\n", g_event_rings, g_erindex, g_tme);
 	}
 	conf = card->conf;
@@ -931,7 +935,7 @@ events(unsigned r)
 		uint64_t wp = ev_local[r] == ev_pa[r] ? end - ELEMENT : ev_local[r] - ELEMENT;
 
 		put64(c + 36, wp);
-		doorbell(MHI_ERDB(r), wp);
+		if (g_erdb) doorbell(MHI_ERDB(r), wp);
 	}
 	return moved;
 }
@@ -1020,7 +1024,7 @@ mhi_pcie_ipcr(void)
 		uint32_t v = 0;
 		if (PE_parse_boot_argn("pcie_claim", &v, sizeof(v))) g_claim = v ? 1 : 0;
 		if (PE_parse_boot_argn("pcie_wake", &v, sizeof(v))) g_wake = v ? 1 : 0;
-		printf("pcie: step 8: claim %u, wake %u (pcie_claim/pcie_wake)\n", g_claim, g_wake);
+		printf("pcie: step 8: claim %u, wake %u, erdb %u (pcie_claim/pcie_wake/pcie_erdb)\n", g_claim, g_wake, g_erdb);
 	}
 
 	cmd.va = ctx_va + (cmd_pa - ctx_pa);
@@ -1033,7 +1037,7 @@ mhi_pcie_ipcr(void)
 		ev_local[r] = device;
 		put64(ctx_va + CHANNELS * CTX + r * CTX + 36, device == ev_pa[r] ? ev_pa[r] + ev_len[r] - ELEMENT :
 		    device - ELEMENT);
-		doorbell(MHI_ERDB(r), get64(ctx_va + CHANNELS * CTX + r * CTX + 36));
+		if (g_erdb) doorbell(MHI_ERDB(r), get64(ctx_va + CHANNELS * CTX + r * CTX + 36));
 	}
 	printf("pcie: step 8: MHI state %u, execution environment %u; event rings at %#llx %#llx, command ring %#llx\n",
 	    (rd(bar + 0x48) >> 8) & 0xff, rd(bar + rd(bar + 0x28) + 0x28), ev_local[0], ev_local[1], cmd.wp);
