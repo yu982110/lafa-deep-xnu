@@ -565,7 +565,9 @@ index b5a4a01..6cb2080 100644
  #define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_WCN7850 0x1
  
 +/* WLFW_SERVICE_WCN_INS_ID_V01: WPSS-hosted parts */
-+#define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_WCN7750 0x3
++/* lafa (SM8850, MHI-attached WCN7750 17cb:110e) announces WLFW instance 1 (as WCN7850 does); the WPSS-hosted
++ * parts use 3.  The QRTR service announcement shows: service 69, version 1, instance 1. */
++#define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_WCN7750 0x1
 +
  #define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_QCN9274	0x07
  #define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_IPQ5332	0x2
