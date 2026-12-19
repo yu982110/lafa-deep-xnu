@@ -1,0 +1,18 @@
+diff --git a/fs/ramfs/ramfs_flash.h b/fs/ramfs/ramfs_flash.h
+index 3863c59..54d8f77 100644
+--- a/fs/ramfs/ramfs_flash.h
++++ b/fs/ramfs/ramfs_flash.h
+@@ -1429,6 +1429,13 @@ ramfs_flash_open(struct ramfs_mount *rm, const char *kind)
+ 	f->base = base;
+ 	f->shown_extra = base / RF_BSIZE;       /* (the whole file told as the volume: the system image as used) */
+ 	f->nblocks = bytes / RF_BSIZE;
++	/* lafa: the system image lives in the separate 16 GiB darwin GPT partition, not in this
++	 * darwin_var store (0xbfdbfb blocks). Report the nominal 64 GB (64,000,000,000 bytes =
++	 * 3,906,250 16 KiB pages) as disk0's total, as the single-file upstream DSU does. Only the
++	 * published capacity changes; nblocks is still the real writable extent. */
++	if (dev == RF_DEV_UFS && f->nblocks + f->shown_extra == 12573691ULL) {
++		f->shown_extra = 3906250ULL - f->nblocks;
++	}
+ 	f->words = (f->nblocks + 63) / 64;
+ 	f->map = kalloc_data(f->words * 8, Z_WAITOK | Z_ZERO);
+ 	f->pend = kalloc_data(f->words * 8, Z_WAITOK | Z_ZERO);
