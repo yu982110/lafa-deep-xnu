@@ -1,0 +1,53 @@
+name: build hyper kernel (lafa)
+on:
+  workflow_dispatch:
+jobs:
+  kernel:
+    runs-on: xcode-27
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: checkout overlay
+        uses: actions/checkout@v4
+      - name: fetch ios-hyper
+        run: |
+          git clone -q --depth 1 https://github.com/melvincarroz/ios-hyper.git hyper
+          git -C hyper rev-parse HEAD
+      - name: overlay lafa board
+        run: |
+          rm -rf hyper/arch/arm64/boot/dts/popsicle
+          cp -a arch/arm64/boot/dts/lafa hyper/arch/arm64/boot/dts/lafa
+          (cd hyper && python3 tools/boards.py check && python3 tools/boards.py gen && ls build/boards)
+      - name: tools
+        run: |
+          brew install python@3.12 gawk llvm xz || true
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
+          xcodebuild -version; xcrun --sdk iphoneos --show-sdk-path; sw_vers; df -h /
+          sysctl -n hw.ncpu hw.memsize
+          export PATH="$(brew --prefix llvm)/bin:$(brew --prefix python@3.12)/bin:$PATH"
+          command -v gawk ld64.lld lld-link xz python3.12 || true
+      - name: build kernel
+        working-directory: hyper
+        run: |
+          export PATH="$(brew --prefix llvm)/bin:$(brew --prefix python@3.12)/bin:$PATH"
+          export PYTHON3="$(brew --prefix python@3.12)/bin/python3.12"
+          export DARWIN_SDK="$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p out
+          bash kernel/build.sh -j"$(sysctl -n hw.ncpu)" > out/kernel-build.log 2>&1 || { tail -150 out/kernel-build.log; exit 1; }
+          tail -20 out/kernel-build.log
+      - name: collect
+        if: always()
+        run: |
+          mkdir -p out/artifact
+          cp ../xnu-12377-hakios/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837 out/artifact/ 2>/dev/null || true
+          cp hyper/out/kernel-build.log out/artifact/ 2>/dev/null || true
+          ls -lh out/artifact
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lafa-hyper-kernel
+          path: out/artifact/
+          if-no-files-found: warn
