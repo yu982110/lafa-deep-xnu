@@ -1,0 +1,28 @@
+--- a/qmi.c	2026-12-19 12:08:55.353291100 +0800
++++ b/qmi.c	2026-12-19 12:09:44.449121200 +0800
+@@ -2201,12 +2201,8 @@
+ 	u8 hw_link_id = 0;
+ 	int i, j, ret;
+ 
+-	if (!ag->mlo_capable) {
+-		ath12k_dbg(ab, ATH12K_DBG_QMI,
+-			   "MLO is disabled hence skip QMI MLO cap");
+-		return 0;
+-	}
+-
++	/* lafa/WCN7750 & peach: the MLO fields always go in the host capability message (the firmware sizes its
++	 * MLO peers by them); upstream skips them when ag->mlo_capable is not set yet. */
+ 	if (!ab->qmi.num_radios || ab->qmi.num_radios == U8_MAX) {
+ 		ag->mlo_capable = false;
+ 		ath12k_dbg(ab, ATH12K_DBG_QMI,
+--- a/wifi7/hw.c	2026-12-19 12:08:55.412851000 +0800
++++ b/wifi7/hw.c	2026-12-19 12:09:44.450119000 +0800
+@@ -774,7 +774,7 @@
+ 		.qmi_service_ins_id = ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_WCN7750,
+ 
+ 		.fixed_fw_mem = true,
+-		.internal_sleep_clock = true,
++		.internal_sleep_clock = false,	/* lafa/WCN7750 peach on the board sleep clock (as peach does) */
+ 
+ 		.hw_ops = &qcc2072_ops,
+ 		.ring_mask = &ath12k_wifi7_hw_ring_mask_wcn7850,
