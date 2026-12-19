@@ -652,11 +652,18 @@ phy_start(void)
 #define DBI_LNKCTL2             0xa0                /* the express capability at 0x70 + 0x30 */
 
 static void
-root_port_setup(void)
+root_port_setup(uint32_t stop)
 {
 	vm_offset_t d = w->dm_core;
+	uint32_t id = rd(d), misc = rd(d + DBI_RO_WR_EN);
 
-	wr(d + DBI_RO_WR_EN, rd(d + DBI_RO_WR_EN) | 1);
+	printf("pcie: power: the root port's DBI at %#lx: id %#010x, misc control %#010x\n",
+	    (unsigned long)d, id, misc);
+	if (stop == 6) {
+		printf("pcie: power: pcie_pwr_stop=6 reached after the DBI read (no DBI write yet)\n");
+		return;
+	}
+	wr(d + DBI_RO_WR_EN, misc | 1);
 	wr(d + 0x10, 0x4);                                      /* BAR0: 64-bit memory */
 	wr(d + 0x14, 0);
 	wr(d + 0x3c, (rd(d + 0x3c) & 0xffff00ffu) | 0x100);     /* interrupt pin A */
@@ -760,9 +767,13 @@ mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
 		return false;
 	}
-	root_port_setup();
-	if (stop == 6) {
-		printf("pcie: power: pcie_pwr_stop=%u reached; stopping before the next stage\n", stop);
+	if (stop == 9) {
+		printf("pcie: power: pcie_pwr_stop=%u reached (after WLAN_EN/CLKREQ/WAKE, before the DBI)\n", stop);
+		return false;
+	}
+	root_port_setup(stop);
+	if (stop == 10) {
+		printf("pcie: power: pcie_pwr_stop=%u reached after the root port setup\n", stop);
 		return false;
 	}
 	delay_for_interval(50, NSEC_PER_MSEC);              /* 100 ms from the enable to PERST (PCIE_T_PVPERL_MS) */
