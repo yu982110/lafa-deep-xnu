@@ -24,6 +24,7 @@ jobs:
           git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-ufs-var-store.patch"
           git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-buttons-pmic.patch"
           git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-disk-capacity.patch"
+          git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-wifi-fw-path.patch"
           (cd hyper && python3 tools/boards.py check && python3 tools/boards.py gen && ls build/boards)
       - name: tools
         run: |
