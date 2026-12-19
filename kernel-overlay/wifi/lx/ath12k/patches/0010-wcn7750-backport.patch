@@ -560,7 +560,7 @@ diff --git a/qmi.h b/qmi.h
 index b5a4a01..6cb2080 100644
 --- a/qmi.h
 +++ b/qmi.h
-@@ -20,6 +20,9 @@
+@@ -20,6 +20,11 @@
  #define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01	0x02
  #define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_WCN7850 0x1
  
@@ -1142,7 +1142,7 @@ index df045dd..e934823 100644
  
  	for (i = 0; i < ARRAY_SIZE(ath12k_wifi7_hw_params); i++) {
  		hw_params = &ath12k_wifi7_hw_params[i];
-@@ -1041,7 +1139,9 @@ int ath12k_wifi7_hw_init(struct ath12k_base *ab)
+@@ -1041,8 +1139,10 @@ int ath12k_wifi7_hw_init(struct ath12k_base *ab)
  	ab->hw_params = hw_params;
  	ab->ath12k_ops = &ath12k_ops_wifi7;
  
