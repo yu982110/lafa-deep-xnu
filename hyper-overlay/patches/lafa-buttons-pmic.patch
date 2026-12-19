@@ -1,0 +1,20 @@
+diff --git a/drivers/board/buttons.c b/drivers/board/buttons.c
+index f64ed07..ef348c0 100644
+--- a/drivers/board/buttons.c
++++ b/drivers/board/buttons.c
+@@ -639,6 +639,15 @@ hakios_buttons_init(void)
+ 		printf("buttons: disabled: no spmi { } in the SoC file or no buttons { } in the board file\n");
+ 		return;
+ 	}
++	/* lafa wires RESIN_N to volume UP and PMH0101 GPIO6 (our pin/volume_up slot) to volume DOWN.
++	 * The generic PMIC mapping below sends bit6 to volume_down and the GPIO to volume_up: swap only the
++	 * two reported key records/names here; power (KPDPWR bit7) is the same. */
++	if (board->name != NULL && strcmp(board->name, "lafa") == 0) {
++		volume_up.name = "volume down";
++		volume_up.record = HAKIOS_BUTTON_VOLUME_DOWN;
++		volume_down.name = "volume up";
++		volume_down.record = HAKIOS_BUTTON_VOLUME_UP;
++	}
+ 	/* buttons_thread still checks the arbiter's version and that each peripheral is of the kind taken for. */
+ 	pon.id = board->buttons.pon;
+ 	pin.id = board->buttons.volume_up;
