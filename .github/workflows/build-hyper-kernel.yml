@@ -21,6 +21,7 @@ jobs:
           cp -a arch/arm64/boot/dts/lafa hyper/arch/arm64/boot/dts/lafa
           cp -a hyper-overlay/audio/. hyper/drivers/board/
           git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-touch-synaptics.patch"
+          git -C hyper apply "$GITHUB_WORKSPACE/hyper-overlay/patches/lafa-ufs-var-store.patch"
           (cd hyper && python3 tools/boards.py check && python3 tools/boards.py gen && ls build/boards)
       - name: tools
         run: |
