@@ -1,5 +1,5 @@
 diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
-index 436017e..fd8338a 100644
+index 436017e..f86d960 100644
 --- a/drivers/board/synaptics.c
 +++ b/drivers/board/synaptics.c
 @@ -90,8 +90,8 @@ sleep_ms(uint32_t ms)
@@ -22,3 +22,21 @@ index 436017e..fd8338a 100644
  
  struct cmd_db_slave {
  	uint16_t id, header_offset, data_offset, count, version, reserved[3];
+@@ -1544,10 +1544,13 @@ touch_start(void)
+ 	if (tcm_command(TCM_CMD_GET_APP_INFO, NULL, 0, &len) == TCM_STATUS_OK && len >= 36) {
+ 		touch_max_x = tcm_in[4 + 32] | tcm_in[4 + 33] << 8;
+ 		touch_max_y = tcm_in[4 + 34] | tcm_in[4 + 35] << 8;
+-		if (touch_max_x < 2 || touch_max_y < 2) {
+-			touch_max_x = 1200;
+-			touch_max_y = 2608;
+-		}
++		/*
++		 * lafa (Realme GT8 Pro, S3910): the chip's application info reports 14399 x 31359 here (tenths of a
++		 * pixel), while its touch reports carry pixel coordinates; the panel is 1440 x 3136.  Scaling
++		 * reports by 14399 put every finger at a tenth of its real position.  Use the panel's pixels.
++		 */
++		touch_max_x = 1440;
++		touch_max_y = 3136;
+ 	}
+ 	report = TCM_REPORT_THP;
+ 	if (tcm_command(TCM_CMD_DISABLE_REPORT, &report, 1, &len) != TCM_STATUS_OK) {
