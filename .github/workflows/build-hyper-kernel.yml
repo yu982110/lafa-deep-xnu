@@ -19,6 +19,7 @@ jobs:
         run: |
           rm -rf hyper/arch/arm64/boot/dts/popsicle
           cp -a arch/arm64/boot/dts/lafa hyper/arch/arm64/boot/dts/lafa
+          cp -a hyper-overlay/audio/. hyper/drivers/board/
           (cd hyper && python3 tools/boards.py check && python3 tools/boards.py gen && ls build/boards)
       - name: tools
         run: |
