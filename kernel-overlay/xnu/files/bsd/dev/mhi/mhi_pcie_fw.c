@@ -401,6 +401,7 @@ card_link_setup(uint64_t sink)
 #define MAX_EVENT_RINGS         4u
 static uint32_t g_event_rings = 2;             /* pcie_evrings=N */
 static uint32_t g_erindex = 1;                 /* pcie_er=N: event ring of channels 20/21 (WCN7750 vendor config: 2 or 3) */
+static uint32_t g_tme = 0;                     /* pcie_tme=1: BHIe table covers the image after the SBL (WCN7750 tme_supported_image) */
 #define ELEMENT                 16u
 #define CMD_ELEMENTS            8u
 static const uint32_t ev_len[MAX_EVENT_RINGS] = { 32 * ELEMENT, 256 * ELEMENT, 64 * ELEMENT, 64 * ELEMENT };
@@ -668,7 +669,8 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 		uint32_t v = 0;
 		if (PE_parse_boot_argn("pcie_evrings", &v, sizeof(v)) && v >= 1 && v <= MAX_EVENT_RINGS) g_event_rings = v;
 		if (PE_parse_boot_argn("pcie_er", &v, sizeof(v)) && v < g_event_rings) g_erindex = v;
-		printf("pcie: step 7: MHI event rings %u, IPCR event ring index %u (pcie_evrings/pcie_er)\n", g_event_rings, g_erindex);
+		if (PE_parse_boot_argn("pcie_tme", &v, sizeof(v))) g_tme = v;
+		printf("pcie: step 7: MHI event rings %u, IPCR event ring index %u, tme %u (pcie_evrings/pcie_er/pcie_tme)\n", g_event_rings, g_erindex, g_tme);
 	}
 	conf = card->conf;
 	bar = bar != 0 ? bar : card->bar0 != 0 ? ml_io_map(card->bar0, BAR_MAP) : 0;
@@ -686,10 +688,13 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 		return false;
 	}
 	sink_pa = mhi_pcie_sink_pa;
-	entries = mhi_bhie_table(table, 4096 / sizeof(MhiBhieEntry), seg_pa, size, SEGMENT);
+	{
+		uint32_t skip = (g_tme && size > SEGMENT) ? 1u : 0u;
+		entries = mhi_bhie_table(table, 4096 / sizeof(MhiBhieEntry), seg_pa + skip, size - skip * SEGMENT, SEGMENT);
+		printf("pcie: step 7: image %u bytes in %u segments from %#llx; BHIe %s (skip %u segment(s), %u bytes), table %#llx (%u entries), contexts %#llx\n",
+		    size, segments, seg_pa[0], skip ? "AMSS only (tme)" : "whole image", skip, skip * SEGMENT, table_pa, entries, ctx_pa);
+	}
 	__builtin_arm_dsb(0xf);
-	printf("pcie: step 7: image %u bytes in %u segments from %#llx, table %#llx (%u entries), contexts %#llx\n",
-	    size, segments, seg_pa[0], table_pa, entries, ctx_pa);
 
 	mhi_pcie_pause("step 7: the controller's BDF-to-SID table");
 	sid_table(card->parf);
