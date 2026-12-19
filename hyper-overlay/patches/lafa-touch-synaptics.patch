@@ -1,5 +1,5 @@
 diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
-index 436017e..f86d960 100644
+index 436017e..ae308fa 100644
 --- a/drivers/board/synaptics.c
 +++ b/drivers/board/synaptics.c
 @@ -90,8 +90,8 @@ sleep_ms(uint32_t ms)
@@ -22,7 +22,62 @@ index 436017e..f86d960 100644
  
  struct cmd_db_slave {
  	uint16_t id, header_offset, data_offset, count, version, reserved[3];
-@@ -1544,10 +1544,13 @@ touch_start(void)
+@@ -1496,12 +1496,22 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+ {
+ 	uint32_t len, logged = 0, reports = 0, failed = 0, released = 0, said_released = 0;
+ 	uint64_t last_report = 0;
+-
++	/* lafa diagnostics (2026-12-19): what the touch thread sees when a finger does not get through. */
++	uint32_t d_iters = 0, d_high = 0, d_low = 0, d_reads = 0, d_other = 0, d_fail = 0, d_bad = 0;
++	int d_last = -2, d_last_len = 0;
++	uint64_t d_at = touch_now_ms();
+ 	hakios_say("syna: touch: running (screen %u x %u)\n", touch_max_x, touch_max_y);
+ 	for (;;) {
+ 		int code;
+ 		bool any_down = false;
+ 
++		d_iters++;
++		if (touch_now_ms() - d_at >= 5000) {
++			hakios_say("syna: touch: diag int=%u iters=%u high=%u low=%u reads=%u touch=%u other=%u fail=%u bad=%u last=%#x len=%u\n",
++			    gpio_get(PIN_INT), d_iters, d_high, d_low, d_reads, reports, d_other, d_fail, d_bad, (uint32_t)d_last, d_last_len);
++			d_iters = d_high = d_low = d_reads = d_other = d_fail = d_bad = 0;
++			d_at = touch_now_ms();
++		}
+ 		for (uint32_t f = 0; f < TOUCH_FINGERS; f++) {
+ 			any_down |= touch_down[f];
+ 		}
+@@ -1513,10 +1523,13 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+ 			}
+ 		}
+ 		if (gpio_get(PIN_INT)) {
++			d_high++;
+ 			sleep_ms(2);
+ 			continue;
+ 		}
++		d_low++;
+ 		code = tcm_read(&len);
++		d_reads++;
+ 		if (code == TCM_REPORT_TOUCH) {
+ 			last_report = touch_now_ms();
+ 			touch_report(tcm_in + 4, len, &logged);
+@@ -1525,7 +1538,16 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
+ 			}
+ 		} else if (code < 0) {
+ 			failed++;
++			d_fail++;
+ 			sleep_ms(2);
++		} else {
++			d_other++;
++			d_last = code;
++			d_last_len = (int)len;
++			if (d_other <= 4) {
++				hakios_say("syna: touch: other report code %#x len %u\n", code, len);
++				hexdump("syna: touch: other report", tcm_in, 4 + MIN(len, 32));
++			}
+ 		}
+ 	}
+ }
+@@ -1544,10 +1566,13 @@ touch_start(void)
  	if (tcm_command(TCM_CMD_GET_APP_INFO, NULL, 0, &len) == TCM_STATUS_OK && len >= 36) {
  		touch_max_x = tcm_in[4 + 32] | tcm_in[4 + 33] << 8;
  		touch_max_y = tcm_in[4 + 34] | tcm_in[4 + 35] << 8;
