@@ -142,8 +142,8 @@ wr(vm_offset_t address, uint32_t value)
 #define PHY_PHYS                  0x01c06000UL      /* "phy", 0x2000 */
 #define PHY_SIZE                  0x002000UL
 #define DM_CORE_PHYS              0x400000000UL     /* lafa: "dm_core" is <0x04 0x00> = 0x4_00000000, 0x10000000; elbi at +0xf20 */
-#define DM_CORE_SIZE              0x10001000UL      /* one mapping covers dm_core, elbi and iatu (+0x10000000) */
-#define IATU_OFF                  0x10000000UL      /* lafa "iatu" = <0x04 0x10000000> = 0x4_10000000, 0x1000 */
+#define DM_CORE_SIZE              0x00002000UL      /* ONLY the DBI/ECAM head: dm_core 0x4_00000000.. (elbi at +0xf20) */
+#define IATU_PHYS                 0x410000000UL     /* lafa "iatu" = <0x04 0x10000000> = 0x4_10000000, 0x1000 */
 #define CONF_PHYS                 0x400100000UL     /* lafa has no "conf" reg: ECAM bus 1 = dm_core + 0x100000 (pci-msm.c: cfg0_ecam_base = dbi->start + SZ_1M) */
 #define CONF_SIZE                 0x0001000UL       /* 4 KiB of the bus-1 ECAM window */
 #define PCIE_SM_PHYS              0x01d07000UL      /* "pcie_sm", 0x7000 */
@@ -248,7 +248,7 @@ static const struct { uint32_t offset; const char *name; } pcie0_clocks[] = {
 #define SMMU_GFSYNR0               0x050
 #define SMMU_GFSYNR1               0x054
 
-static vm_offset_t parf, phy, dm_core, conf, pcie_sm, gcc, tlmm;
+static vm_offset_t parf, phy, dm_core, iatu_va, conf, pcie_sm, gcc, tlmm;
 static uint32_t ep_vendor, ep_device, ep_bar0, ep_bar1;
 static bool ep_alive, link_up;
 static uint32_t power;                       /* pcie_power=1: mhi_pcie_power.c, BAR0 assigned */
@@ -309,11 +309,12 @@ survey_windows(void)
 	parf = ml_io_map(PARF_PHYS, PARF_SIZE);
 	phy = ml_io_map(PHY_PHYS, PHY_SIZE);
 	dm_core = ml_io_map(DM_CORE_PHYS, DM_CORE_SIZE);
+	iatu_va = ml_io_map(IATU_PHYS, 0x1000UL);
 	conf = ml_io_map(CONF_PHYS, CONF_SIZE);
 	pcie_sm = ml_io_map(PCIE_SM_PHYS, PCIE_SM_SIZE);
 	gcc = ml_io_map(GCC_PHYS, GCC_SIZE);
 	tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
-	if (parf == 0 || phy == 0 || dm_core == 0 || conf == 0 || pcie_sm == 0 || gcc == 0 || tlmm == 0) {
+	if (parf == 0 || phy == 0 || dm_core == 0 || iatu_va == 0 || conf == 0 || pcie_sm == 0 || gcc == 0 || tlmm == 0) {
 		printf("pcie: a window cannot be mapped: the survey stops here\n");
 	}
 }
@@ -421,18 +422,17 @@ show_root_complex(void)
 static void
 show_iatu(void)
 {
-	vm_offset_t iatu = dm_core + IATU_OFF;
 
 	printf("pcie: the iATU as the boot loader left it (only the regions it touched):\n");
 	for (unsigned n = 0; n < 8; n++) {
-		uint32_t ctrl1 = rd(iatu + IATU_CTRL1(n)), ctrl2 = rd(iatu + IATU_CTRL2(n));
+		uint32_t ctrl1 = rd(iatu_va + IATU_CTRL1(n)), ctrl2 = rd(iatu_va + IATU_CTRL2(n));
 
 		if (ctrl1 == 0 && ctrl2 == 0) {
 			continue;
 		}
 		printf("pcie:   region %u: type %#x, %s, cpu %#010x..%#010x -> %#010x%08x\n", n, ctrl1 & 0x1f,
-		    (ctrl2 & IATU_ENABLE) ? "enabled" : "disabled", rd(iatu + IATU_LBAR(n)), rd(iatu + IATU_LAR(n)),
-		    rd(iatu + IATU_UTAR(n)), rd(iatu + IATU_LTAR(n)));
+		    (ctrl2 & IATU_ENABLE) ? "enabled" : "disabled", rd(iatu_va + IATU_LBAR(n)), rd(iatu_va + IATU_LAR(n)),
+		    rd(iatu_va + IATU_UTAR(n)), rd(iatu_va + IATU_LTAR(n)));
 	}
 }
 
@@ -451,25 +451,25 @@ static void
 region0_read(vm_offset_t iatu, uint32_t save[7])
 {
 	for (unsigned n = 0; n < 7; n++) {
-		save[n] = rd(iatu + region_offset[n]);
+		save[n] = rd(iatu_va + region_offset[n]);
 	}
 }
 
 static void
 region0_write(vm_offset_t iatu, const uint32_t want[7])
 {
-	wr(iatu + IATU_CTRL2(0), 0);                          /* off before anything is touched, pci-msm.c 3593 */
+	wr(iatu_va + IATU_CTRL2(0), 0);                          /* off before anything is touched, pci-msm.c 3593 */
 	for (unsigned n = 0; n < 7; n++) {
 		if (n == 1) {
 			continue;                             /* ctrl2, with its enable bit, goes last */
 		}
-		wr(iatu + region_offset[n], want[n]);
-		if (rd(iatu + region_offset[n]) != want[n]) {
+		wr(iatu_va + region_offset[n], want[n]);
+		if (rd(iatu_va + region_offset[n]) != want[n]) {
 			printf("pcie: region 0's %s did not take: %#010x instead of %#010x\n", region_name[n],
-			    rd(iatu + region_offset[n]), want[n]);
+			    rd(iatu_va + region_offset[n]), want[n]);
 		}
 	}
-	wr(iatu + IATU_CTRL2(0), want[1]);
+	wr(iatu_va + IATU_CTRL2(0), want[1]);
 }
 
 /*
@@ -574,7 +574,7 @@ config_window(void)
 	want[3] = (uint32_t)(CONF_PHYS >> 32);                /* 0x4 */
 	want[4] = (uint32_t)(CONF_PHYS + 0xfffffu);           /* 0x001fffff: 1 MiB */
 	(void)BDF(secondary != 0 ? secondary : 1, 0);
-	region0_write(dm_core + IATU_OFF, want);
+	region0_write(iatu_va, want);
 }
 
 void
@@ -684,7 +684,6 @@ enable_ep_msi(void)
 static void
 probe_endpoint(void)
 {
-	vm_offset_t iatu = dm_core + IATU_OFF;
 	uint32_t save[7];
 
 	if (!link_up) {
@@ -694,7 +693,7 @@ probe_endpoint(void)
 		    "pcie: is the next batch's first task, and step 1's pin and domain lines say where to start.\n");
 		return;
 	}
-	region0_read(iatu, save);
+	region0_read(iatu_va, save);
 	printf("pcie: step 3: region 0 was type %#x %s cpu %#010x..%#010x -> %#010x; remapped to config for the probe\n",
 	    save[0] & 0x1f, (save[1] & IATU_ENABLE) ? "enabled" : "disabled", save[2], save[4], save[5]);
 	config_window();
@@ -721,7 +720,7 @@ probe_endpoint(void)
 		printf("pcie: command %#010x, interrupt pin %u line %u\n", ep_conf(0x04),
 		    (ep_conf(0x3c) >> 16) & 0xff, ep_conf(0x3c) >> 24);
 	}
-	region0_write(iatu, save);
+	region0_write(iatu_va, save);
 	printf("pcie: region 0 is given back to the boot loader as it was\n");
 }
 
@@ -923,19 +922,18 @@ read_mhi(bool boot_status)
 		return;
 	}
 	if (power) {
-		vm_offset_t iatu = dm_core + IATU_OFF;
-
+	
 		/* outbound region 1, memory: cpu == pci over the BAR (dw_pcie_prog_outbound_atu's layout) */
-		wr(iatu + IATU_CTRL2(1), 0);
-		wr(iatu + IATU_CTRL1(1), 0);
-		wr(iatu + IATU_LBAR(1), where);
-		wr(iatu + IATU_UBAR(1), 0);
-		wr(iatu + IATU_LAR(1), where + BAR0_SIZE - 1);
-		wr(iatu + IATU_LTAR(1), where);
-		wr(iatu + IATU_UTAR(1), 0);
-		wr(iatu + IATU_CTRL2(1), IATU_ENABLE);
+		wr(iatu_va + IATU_CTRL2(1), 0);
+		wr(iatu_va + IATU_CTRL1(1), 0);
+		wr(iatu_va + IATU_LBAR(1), where);
+		wr(iatu_va + IATU_UBAR(1), 0);
+		wr(iatu_va + IATU_LAR(1), where + BAR0_SIZE - 1);
+		wr(iatu_va + IATU_LTAR(1), where);
+		wr(iatu_va + IATU_UTAR(1), 0);
+		wr(iatu_va + IATU_CTRL2(1), IATU_ENABLE);
 		printf("pcie: outbound region 1 maps %#x..%#x to the same PCI addresses (ctrl2 %#010x)\n", where,
-		    where + BAR0_SIZE - 1, rd(iatu + IATU_CTRL2(1)));
+		    where + BAR0_SIZE - 1, rd(iatu_va + IATU_CTRL2(1)));
 	}
 	mhi = ml_io_map(where & ~0xfffUL, 0x1000 + (where & 0xfff));
 	if (mhi == 0) {
