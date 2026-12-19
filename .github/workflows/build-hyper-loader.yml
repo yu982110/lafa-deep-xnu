@@ -1,0 +1,31 @@
+name: build hyper loader (lafa)
+on:
+  workflow_dispatch:
+jobs:
+  loader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: checkout overlay
+        uses: actions/checkout@v4
+      - name: fetch ios-hyper
+        run: |
+          git clone -q --depth 1 https://github.com/melvincarroz/ios-hyper.git hyper
+          git -C hyper rev-parse HEAD
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld python3
+          clang --version | head -1
+      - name: overlay lafa board and build loader
+        run: |
+          rm -rf hyper/arch/arm64/boot/dts/popsicle
+          cp -a hyper-overlay/arch/arm64/boot/dts/lafa hyper/arch/arm64/boot/dts/lafa 2>/dev/null || cp -a arch/arm64/boot/dts/lafa hyper/arch/arm64/boot/dts/lafa
+          cd hyper
+          bash arch/arm64/boot/build.sh 2>&1 | tail -20
+          ls -la arch/arm64/boot/loader.efi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lafa-loader
+          path: hyper/arch/arm64/boot/loader.efi
+          if-no-files-found: error
