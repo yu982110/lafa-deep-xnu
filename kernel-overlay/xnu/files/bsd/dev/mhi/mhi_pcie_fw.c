@@ -410,11 +410,14 @@ static uint32_t g_erdb = 1;                    /* pcie_erdb=0: skip event ring d
 static const uint32_t ev_len[MAX_EVENT_RINGS] = { 32 * ELEMENT, 256 * ELEMENT, 32 * ELEMENT, 256 * ELEMENT };
 static uint8_t *ctx_va;
 static uint64_t ctx_pa, ev_pa[MAX_EVENT_RINGS], cmd_pa;
+#define EV_CTX                  0x2000u         /* event context array: a page of its own (MHI host allocates each array separately) */
+#define CMD_CTX                 0x3000u         /* command context array: a page of its own */
+#define RINGS_OFF               0x4000u         /* rings start here; each on a page boundary (a multiple of its own length) */
 
 static void
 contexts(uint64_t pa)
 {
-	uint32_t ev_off = CHANNELS * CTX, cmd_off = ev_off + g_event_rings * CTX, cur = (cmd_off + CTX + 4095) & ~4095u;
+	uint32_t ev_off = EV_CTX, cmd_off = CMD_CTX, cur = RINGS_OFF;
 	uint64_t ev_base[MAX_EVENT_RINGS], cmd_base, v64;
 	uint32_t erdb, v32;
 
@@ -423,6 +426,7 @@ contexts(uint64_t pa)
 	for (uint32_t i = 0; i < g_event_rings; i++) {
 		uint32_t at = ev_off + i * CTX;
 
+		cur = (cur + 4095u) & ~4095u;           /* each ring a multiple of its own length (all are <= 4 KiB) */
 		ev_base[i] = ev_pa[i] = pa + cur;
 		W32(at, i == 0 ? 0 : 1u << 16);             /* interrupt moderation */
 		W32(at + 4, 1);                             /* a valid event ring */
@@ -433,6 +437,7 @@ contexts(uint64_t pa)
 		W64(at + 36, ev_base[i] + ev_len[i] - ELEMENT);
 		cur += ev_len[i];
 	}
+	cur = (cur + 4095u) & ~4095u;
 	cmd_base = cmd_pa = pa + cur;
 	W64(cmd_off + 12, cmd_base);
 	W64(cmd_off + 20, CMD_ELEMENTS * ELEMENT);
@@ -472,7 +477,7 @@ events_ack(void)
 	unsigned moved = 0;
 
 	for (unsigned r = 0; r < g_event_rings; r++) {
-		uint8_t *c = ctx_va + CHANNELS * CTX + r * CTX;
+		uint8_t *c = ctx_va + EV_CTX + r * CTX;
 		uint64_t base, len, rp, wp;
 
 		memcpy(&base, c + 12, 8);
@@ -689,7 +694,7 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 		return false;
 	}
 	table = dma_alloc(4096, &table_pa);
-	ctx_va = dma_alloc(32 << 10, &ctx_pa);
+	ctx_va = dma_alloc(64 << 10, &ctx_pa);
 	if (table == NULL || ctx_va == NULL || (mhi_pcie_sink_pa == 0 && dma_alloc(4096, &mhi_pcie_sink_pa) == NULL)) {
 		return false;
 	}
@@ -721,6 +726,13 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 	if (mhi_boot_open(&boot, &io) != 0) {
 		printf("pcie: step 7: MHI registers out of shape (BHI %#x, BHIe %#x)\n", rd(bar + 0x28), rd(bar + 0x2c));
 		return false;
+	}
+	{
+		uint32_t off;
+		/* what the chip's own host does before the doorbell (PianoWifi P19): clear the BHIe receive vector block,
+		 * then give the card the crash-dump receive vector there (when pcie_rddm=1). */
+		for (off = 0x60; off <= 0x78; off += 4) wr(bar + boot.bhie + off, 0);
+		rddm_prepare(boot.bhie);
 	}
 	contexts(ctx_pa);
 	mhi_pcie_pause("step 7: the boot loader through BHI");
@@ -755,7 +767,7 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 	    phases[MIN(boot.failed_phase, 9u)], mhi_boot_ee(&boot), mhi_boot_state(&boot),
 	    rd(bar + boot.bhi + 0x2c), rd(bar + boot.bhi + 0x30), acks);
 	if (phase == MhiDone) {
-		rddm_prepare(boot.bhie);
+		if (g_wake) mhi_pcie_wake();            /* the device wake doorbell at mission mode (PianoWifi P19) */
 	}
 	return phase == MhiDone;
 }
@@ -775,7 +787,7 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 #define MHI_ERDB(n)             (rd(bar + 0x20) + 8 * (n))
 #define IPCR_UL                 20u
 #define IPCR_DL                 21u
-#define IPCR_ELEMENTS           16u
+#define IPCR_ELEMENTS           64u
 #define IPCR_BUFFER             0x8000u
 #define PKT_TRANSFER            0x02u
 #define PKT_START_CHAN          0x12u
@@ -908,6 +920,9 @@ event(unsigned r, const uint8_t *el)
 		    "ERRDBG3 %#x\n", rd(bar + 0x48), rd(bar + bhi + 0x28), rd(bar + bhi + 0x30), rd(bar + bhi + 0x34),
 		    rd(bar + bhi + 0x38), rd(bar + bhi + 0x3c));
 		rddm_collect();
+	} else if (type == EV_STATE_CHANGE) {
+		printf("pcie: step 8: state change event: state %u (MHI status %#x, ee %u)\n", code, rd(bar + 0x48),
+		    rd(bar + rd(bar + 0x28) + 0x28));
 	}
 }
 
@@ -915,7 +930,7 @@ event(unsigned r, const uint8_t *el)
 static unsigned
 events(unsigned r)
 {
-	uint8_t *c = ctx_va + CHANNELS * CTX + r * CTX;
+	uint8_t *c = ctx_va + EV_CTX + r * CTX;
 	uint64_t device = get64(c + 28), end = ev_pa[r] + ev_len[r];
 	uint8_t *ring = ctx_va + (ev_pa[r] - ctx_pa);
 	unsigned moved = 0;
@@ -960,10 +975,10 @@ channel(struct ring *r, uint32_t number, uint32_t type)
 	put64(c + 20, IPCR_ELEMENTS * ELEMENT);
 	put64(c + 28, r->pa);
 	put64(c + 36, r->pa);
-	ring_put(&cmd, ctx_va + CHANNELS * CTX + g_event_rings * CTX + 36, 0, 0, number << 24 | PKT_START_CHAN << 16);
+	ring_put(&cmd, ctx_va + CMD_CTX + 36, 0, 0, number << 24 | PKT_START_CHAN << 16);
 	printf("pcie: step 8: channel %u: cmd wp %#llx, before: ev wp0 %#llx wp1 %#llx local0 %#llx local1 %#llx cmdctx-wp %#llx\n",
-	    number, cmd.wp, get64(ctx_va + CHANNELS * CTX + 28), get64(ctx_va + CHANNELS * CTX + CTX + 28),
-	    ev_local[0], ev_local[1], get64(ctx_va + CHANNELS * CTX + g_event_rings * CTX + 36));
+	    number, cmd.wp, get64(ctx_va + EV_CTX + 28), get64(ctx_va + EV_CTX + CTX + 28),
+	    ev_local[0], ev_local[1], get64(ctx_va + CMD_CTX + 36));
 	doorbell(MHI_CRDB, cmd.wp);
 	for (start = uptime_ms(); commands_done == before && uptime_ms() - start < 2000;) {
 		unsigned m0 = 0, m1 = 0;
@@ -975,18 +990,18 @@ channel(struct ring *r, uint32_t number, uint32_t type)
 		}
 		if (m0 + m1) {
 			printf("pcie: step 8: channel %u: events moved %u+%u (ev wp0 %#llx wp1 %#llx completion code %u)\n", number, m0, m1,
-			    get64(ctx_va + CHANNELS * CTX + 28), get64(ctx_va + CHANNELS * CTX + CTX + 28), commands_done);
+			    get64(ctx_va + EV_CTX + 28), get64(ctx_va + EV_CTX + CTX + 28), commands_done);
 		} else if (uptime_ms() - start > 300 + lastp * 400 && lastp < 4) {
 			lastp++;
 			doorbell(MHI_CHDB(number), 1);      /* fallback: ring the channel's own doorbell too */
 			printf("pcie: step 8: channel %u: fallback CHDB rung at +%llu ms (ev wp0 %#llx wp1 %#llx, MHI status %#x)\n", number,
-			    uptime_ms() - start, get64(ctx_va + CHANNELS * CTX + 28), get64(ctx_va + CHANNELS * CTX + CTX + 28), rd(bar + 0x48));
+			    uptime_ms() - start, get64(ctx_va + EV_CTX + 28), get64(ctx_va + EV_CTX + CTX + 28), rd(bar + 0x48));
 		}
 		ms(5);
 	}
 	printf("pcie: step 8: channel %u: %s, context state %#x (ev wp0 %#llx wp1 %#llx)\n", number,
 	    commands_done != before ? "started" : "no answer", rd((vm_offset_t)c) & 0xff,
-	    get64(ctx_va + CHANNELS * CTX + 28), get64(ctx_va + CHANNELS * CTX + CTX + 28));
+	    get64(ctx_va + EV_CTX + 28), get64(ctx_va + EV_CTX + CTX + 28));
 	return commands_done != before;
 }
 
@@ -1030,14 +1045,14 @@ mhi_pcie_ipcr(void)
 	cmd.va = ctx_va + (cmd_pa - ctx_pa);
 	cmd.pa = cmd_pa;
 	cmd.elements = CMD_ELEMENTS;
-	cmd.wp = get64(ctx_va + CHANNELS * CTX + g_event_rings * CTX + 36);
+	cmd.wp = get64(ctx_va + CMD_CTX + 36);
 	for (unsigned r = 0; r < g_event_rings; r++) {
-		uint64_t device = get64(ctx_va + CHANNELS * CTX + r * CTX + 28);
+		uint64_t device = get64(ctx_va + EV_CTX + r * CTX + 28);
 
 		ev_local[r] = device;
-		put64(ctx_va + CHANNELS * CTX + r * CTX + 36, device == ev_pa[r] ? ev_pa[r] + ev_len[r] - ELEMENT :
+		put64(ctx_va + EV_CTX + r * CTX + 36, device == ev_pa[r] ? ev_pa[r] + ev_len[r] - ELEMENT :
 		    device - ELEMENT);
-		if (g_erdb) doorbell(MHI_ERDB(r), get64(ctx_va + CHANNELS * CTX + r * CTX + 36));
+		if (g_erdb) doorbell(MHI_ERDB(r), get64(ctx_va + EV_CTX + r * CTX + 36));
 	}
 	printf("pcie: step 8: MHI state %u, execution environment %u; event rings at %#llx %#llx, command ring %#llx\n",
 	    (rd(bar + 0x48) >> 8) & 0xff, rd(bar + rd(bar + 0x28) + 0x28), ev_local[0], ev_local[1], cmd.wp);
@@ -1050,7 +1065,7 @@ mhi_pcie_ipcr(void)
 			ms(5);
 			if (i % 50 == 0) {
 				printf("pcie: step 8: idle poll %u ms: status %#x, ee %u (ev wp0 %#llx)\n", i * 5, rd(bar + 0x48),
-				    rd(bar + rd(bar + 0x28) + 0x28), get64(ctx_va + CHANNELS * CTX + 28));
+				    rd(bar + rd(bar + 0x28) + 0x28), get64(ctx_va + EV_CTX + 28));
 			}
 		}
 		printf("pcie: step 8: idle poll done: status %#x, ee %u\n", rd(bar + 0x48), rd(bar + rd(bar + 0x28) + 0x28));
@@ -1064,13 +1079,13 @@ mhi_pcie_ipcr(void)
 			return false;
 		}
 	}
+	if (g_wake) mhi_pcie_wake();
 	if (!channel(&ul, IPCR_UL, 1) || !channel(&dl, IPCR_DL, 2)) {
 		printf("pcie: step 8: the IPCR channels did not start\n");
 		return false;
 	}
 	annibale_qrtr_attach(ipcr_send);
 	annibale_qmi_set_transport(&annibale_qrtr);
-	if (g_wake) mhi_pcie_wake();                   /* lafa WCN7750: keep the card awake before the channels start */
 	for (uint8_t i = 0; i < IPCR_ELEMENTS - 1; i++) {
 		dl_queue(i);
 	}
