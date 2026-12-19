@@ -1,5 +1,5 @@
 diff --git a/drivers/board/synaptics.c b/drivers/board/synaptics.c
-index 436017e..2fbea78 100644
+index 436017e..92ff7f4 100644
 --- a/drivers/board/synaptics.c
 +++ b/drivers/board/synaptics.c
 @@ -90,8 +90,8 @@ sleep_ms(uint32_t ms)
@@ -252,9 +252,9 @@ index 436017e..2fbea78 100644
 +	int d_last = -2, d_last_len = 0;
 +	uint64_t d_at = touch_now_ms();
 +	/* GPIO158 raw-register sampling, read-only, same 2 ms iteration cadence as the existing gate. */
-+	uint32_t g_gpio_high = 0, g_gpio_low = 0, g_raw_high = 0, g_raw_low = 0, g_mismatch = 0, g_falls = 0, g_rises = 0;
++	uint32_t g_gpio_high = 0, g_gpio_low = 0, g_raw_high = 0, g_raw_low_count = 0, g_mismatch = 0, g_falls = 0, g_rises = 0;
 +	uint32_t g_raw = 0, g_cfg = 0;
-+	bool g_now = false, g_raw_low = false;
++	bool g_now = false, g_raw_is_low = false;
 +	uint64_t g_tick = 0, g_raw_low_since = 0, g_raw_low_ticks = 0;
 +	int g_raw_prev = -1;
 +	hakios_say("syna: touch: running (raw screen units %u x %u)\n", touch_raw_max_x, touch_raw_max_y);
@@ -267,35 +267,35 @@ index 436017e..2fbea78 100644
 +		g_now = gpio_get(PIN_INT);
 +		g_raw = gpio_diag_raw_io(PIN_INT);
 +		g_cfg = rd(GPIO_CFG(PIN_INT));
-+		g_raw_low = (g_raw & 1u) == 0;
++		g_raw_is_low = (g_raw & 1u) == 0;
 +		if (g_now) {
 +			g_gpio_high++;
 +		} else {
 +			g_gpio_low++;
 +		}
-+		if (g_raw_low) {
-+			g_raw_low++;
++		if (g_raw_is_low) {
++			g_raw_low_count++;
 +		} else {
 +			g_raw_high++;
 +		}
-+		if (g_raw_low != !g_now) {
++		if (g_raw_is_low != !g_now) {
 +			g_mismatch++;
 +		}
 +		if (g_raw_prev < 0) {
-+			g_raw_prev = g_raw_low ? 1 : 0;
-+			if (g_raw_low) {
++			g_raw_prev = g_raw_is_low ? 1 : 0;
++			if (g_raw_is_low) {
 +				g_raw_low_since = g_tick;
 +				g_falls++;
 +			}
-+		} else if ((g_raw_low ? 1 : 0) != g_raw_prev) {
-+			if (g_raw_low) {
++		} else if ((g_raw_is_low ? 1 : 0) != g_raw_prev) {
++			if (g_raw_is_low) {
 +				g_falls++;
 +				g_raw_low_since = g_tick;
 +			} else {
 +				g_rises++;
 +				g_raw_low_ticks += g_tick - g_raw_low_since;
 +			}
-+			g_raw_prev = g_raw_low ? 1 : 0;
++			g_raw_prev = g_raw_is_low ? 1 : 0;
 +		}
 +
 +		d_iters++;
@@ -312,9 +312,9 @@ index 436017e..2fbea78 100644
 +				hakios_say("syna: gpio158 raw: tlmm=%#llx cfg_addr=%#llx io_addr=%#llx cfg=%08x io_dmb=%08x bit0=%u gpio_get=%u\n",
 +				    (uint64_t)tlmm, (uint64_t)GPIO_CFG(PIN_INT), (uint64_t)GPIO_IO(PIN_INT), g_cfg, g_raw, g_raw & 1u, g_now ? 1u : 0u);
 +				hakios_say("syna: gpio158 stat: samples=%u gpio_high=%u gpio_low=%u raw_high=%u raw_low=%u mismatch=%u falls=%u rises=%u low_us=%llu\n",
-+				    g_gpio_high + g_gpio_low, g_gpio_high, g_gpio_low, g_raw_high, g_raw_low, g_mismatch, g_falls, g_rises,
++				    g_gpio_high + g_gpio_low, g_gpio_high, g_gpio_low, g_raw_high, g_raw_low_count, g_mismatch, g_falls, g_rises,
 +				    low_ns / 1000ull);
-+				g_gpio_high = g_gpio_low = g_raw_high = g_raw_low = g_mismatch = g_falls = g_rises = 0;
++				g_gpio_high = g_gpio_low = g_raw_high = g_raw_low_count = g_mismatch = g_falls = g_rises = 0;
 +				g_raw_low_ticks = 0;
 +				if (g_raw_prev == 1) {
 +					g_raw_low_since = mach_absolute_time();
