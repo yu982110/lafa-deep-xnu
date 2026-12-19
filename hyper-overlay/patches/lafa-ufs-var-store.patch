@@ -1,0 +1,22 @@
+diff --git a/drivers/board/ufs.c b/drivers/board/ufs.c
+index 7834878..3975919 100644
+--- a/drivers/board/ufs.c
++++ b/drivers/board/ufs.c
+@@ -66,6 +66,7 @@
+ #define BLOCK_MAX_UNITS    16
+ #define BLOCK_PART_UNIT    1u                          /* a whole logical unit, not a partition */
+ #define BLOCK_PART_DSU     2u                          /* the DSU image (popsicle: it is darwin) */
++#define BLOCK_PART_VAR_STORE 8u                        /* lafa: dedicated darwin_var partition, whole blocks */
+ #define BLOCK_PART_RAW_GPT 4u                          /* GPT slice on raw UEFI Block I/O */
+ #define BLOCK_OP_READ      0u
+ #define BLOCK_OP_WRITE     1u
+@@ -3214,7 +3215,8 @@ hakios_ufs_init(void)
+ 		 * extents by the loader from its write_first on (loader { dsu-darwin }: past the system image). The loader
+ 		 * keeps the bound itself; here it is only checked to be one.
+ 		 */
+-		if (offered != 0 && offered <= ufs_parts && (ufs_page->part[offered - 1].flags & BLOCK_PART_DSU) &&
++		if (offered != 0 && offered <= ufs_parts &&
++		    (ufs_page->part[offered - 1].flags & (BLOCK_PART_DSU | BLOCK_PART_VAR_STORE)) &&
+ 		    strncmp((const char *)ufs_page->part[offered - 1].name, "darwin", 7) == 0 &&
+ 		    ufs_page->part[offered - 1].block_size == 4096 && ufs_page->write_first >= 262144 &&
+ 		    ufs_page->write_first < ufs_page->part[offered - 1].blocks) {
