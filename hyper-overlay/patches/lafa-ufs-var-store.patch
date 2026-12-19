@@ -1,5 +1,5 @@
 diff --git a/drivers/board/ufs.c b/drivers/board/ufs.c
-index 7834878..8a73bfe 100644
+index 7834878..ee86821 100644
 --- a/drivers/board/ufs.c
 +++ b/drivers/board/ufs.c
 @@ -66,6 +66,7 @@
@@ -10,7 +10,24 @@ index 7834878..8a73bfe 100644
  #define BLOCK_PART_RAW_GPT 4u                          /* GPT slice on raw UEFI Block I/O */
  #define BLOCK_OP_READ      0u
  #define BLOCK_OP_WRITE     1u
-@@ -3209,12 +3210,22 @@ hakios_ufs_init(void)
+@@ -1212,6 +1213,16 @@ int hakios_ufs_store_rw(uint64_t offset, void *data, size_t len, bool write);
+ uint64_t
+ hakios_ufs_store_first(void)
+ {
++	static int said;
++	if (!said) {
++		uint32_t offered = ufs_page != NULL ? ufs_page->write_part_plus_one : 0;
++		said = 1;
++		printf("ufs: STORE first: ready=%d write_part=%d write_first=%llx offered=%u", (int)ufs_ready, ufs_write_part, ufs_write_first, offered);
++		if (ufs_page != NULL && offered != 0 && offered <= ufs_parts) {
++			printf(" name=%s flags=%x blocks=%llu size=%u", ufs_page->part[offered - 1].name, (uint64_t)ufs_page->part[offered - 1].flags, ufs_page->part[offered - 1].blocks, ufs_page->part[offered - 1].block_size);
++		}
++		printf("\n");
++	}
+ 	return ufs_ready && ufs_write_part >= 0 ? ufs_write_first * 4096 : 0;
+ }
+ 
+@@ -3209,12 +3220,22 @@ hakios_ufs_init(void)
  	if (PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1) {
  		uint32_t offered = ufs_page->write_part_plus_one;
  
