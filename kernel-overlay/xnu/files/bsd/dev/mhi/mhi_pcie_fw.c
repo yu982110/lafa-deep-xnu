@@ -402,6 +402,8 @@ card_link_setup(uint64_t sink)
 static uint32_t g_event_rings = 2;             /* pcie_evrings=N */
 static uint32_t g_erindex = 1;                 /* pcie_er=N: event ring of channels 20/21 (WCN7750 vendor config: 2 or 3) */
 static uint32_t g_tme = 0;                     /* pcie_tme=1: BHIe table covers the image after the SBL (WCN7750 tme_supported_image) */
+static uint32_t g_claim = 1;                   /* pcie_claim=0: skip START_CHAN/channels (isolation) */
+static uint32_t g_wake = 1;                    /* pcie_wake=0: skip the wake doorbell */
 #define ELEMENT                 16u
 #define CMD_ELEMENTS            8u
 static const uint32_t ev_len[MAX_EVENT_RINGS] = { 32 * ELEMENT, 256 * ELEMENT, 32 * ELEMENT, 256 * ELEMENT };
@@ -888,6 +890,8 @@ event(unsigned r, const uint8_t *el)
 		lck_mtx_lock(&ul_lock);
 		ul_pending -= ul_pending != 0;
 		lck_mtx_unlock(&ul_lock);
+	} else if (type == 0x40) {                       /* MHI_PKT_TYPE_EE_EVENT: dword0[31:24] = EE */
+		printf("pcie: step 8: EE event: execution environment %u\n", code);
 	} else {
 		printf("pcie: step 8: at %llu ms, event ring %u: type %#x code %u pointer %#llx (%#x %#x)\n", uptime_ms(), r, type,
 		    code, pointer, d0, d1);
@@ -1012,6 +1016,12 @@ bool
 mhi_pcie_ipcr(void)
 {
 	thread_t thread;
+	{
+		uint32_t v = 0;
+		if (PE_parse_boot_argn("pcie_claim", &v, sizeof(v))) g_claim = v ? 1 : 0;
+		if (PE_parse_boot_argn("pcie_wake", &v, sizeof(v))) g_wake = v ? 1 : 0;
+		printf("pcie: step 8: claim %u, wake %u (pcie_claim/pcie_wake)\n", g_claim, g_wake);
+	}
 
 	cmd.va = ctx_va + (cmd_pa - ctx_pa);
 	cmd.pa = cmd_pa;
@@ -1030,6 +1040,18 @@ mhi_pcie_ipcr(void)
 	printf("pcie: step 8: MHI regs: len %#x cfg %#x chdboff %#x erdboff %#x bhioff %#x bhieoff %#x crdb %#x; event rings %u erindex %u\n",
 	    rd(bar + 0x00), rd(bar + 0x10), rd(bar + 0x18), rd(bar + 0x20), rd(bar + 0x28), rd(bar + 0x2c), rd(bar + 0x70),
 	    g_event_rings, g_erindex);
+	if (!g_claim) {
+		for (unsigned i = 0; i < 400; i++) {
+			for (unsigned r = 0; r < g_event_rings; r++) events(r);
+			ms(5);
+			if (i % 50 == 0) {
+				printf("pcie: step 8: idle poll %u ms: status %#x, ee %u (ev wp0 %#llx)\n", i * 5, rd(bar + 0x48),
+				    rd(bar + rd(bar + 0x28) + 0x28), get64(ctx_va + CHANNELS * CTX + 28));
+			}
+		}
+		printf("pcie: step 8: idle poll done: status %#x, ee %u\n", rd(bar + 0x48), rd(bar + rd(bar + 0x28) + 0x28));
+		return false;
+	}
 	for (unsigned i = 0; i < IPCR_ELEMENTS; i++) {
 		dl_buffer[i] = dma_alloc(IPCR_BUFFER, &dl_buffer_pa[i]);
 		ul_buffer[i] = dma_alloc(IPCR_BUFFER, &ul_buffer_pa[i]);
@@ -1044,7 +1066,7 @@ mhi_pcie_ipcr(void)
 	}
 	annibale_qrtr_attach(ipcr_send);
 	annibale_qmi_set_transport(&annibale_qrtr);
-	mhi_pcie_wake();                               /* lafa WCN7750: keep the card awake before the channels start */
+	if (g_wake) mhi_pcie_wake();                   /* lafa WCN7750: keep the card awake before the channels start */
 	for (uint8_t i = 0; i < IPCR_ELEMENTS - 1; i++) {
 		dl_queue(i);
 	}
