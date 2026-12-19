@@ -1,4 +1,4 @@
-name: build hyper loader (lafa)
+name: build hyper loader (lafa, ColorOS menu)
 on:
   workflow_dispatch:
 jobs:
@@ -8,26 +8,32 @@ jobs:
     steps:
       - name: checkout overlay
         uses: actions/checkout@v4
-      - name: fetch ios-hyper
+      - name: fetch upstream ios-hyper at pinned commit
         run: |
-          git clone -q --depth 1 https://github.com/melvincarroz/ios-hyper.git hyper
+          git init -q hyper
+          git -C hyper remote add origin https://github.com/melvincarroz/ios-hyper.git
+          git -C hyper fetch -q --depth 1 origin bd00a3aaafcfe100d98bfb2398abfc796b6063f2
+          git -C hyper checkout -q FETCH_HEAD
           git -C hyper rev-parse HEAD
       - name: install tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld python3
           clang --version | head -1
-      - name: overlay lafa board and build loader (payload at 0xEB700000, window 6 GB as K90 line on lafa)
+      - name: overlay lafa board + ColorOS menu and build loader (payload at 0xEB700000, window 6 GB)
         run: |
           rm -rf hyper/arch/arm64/boot/dts/popsicle
           cp -a arch/arm64/boot/dts/lafa hyper/arch/arm64/boot/dts/lafa
+          cp loader-overlay/coloros/menu_images.h hyper/arch/arm64/boot/src/menu_images.h
           cd hyper
           sed -i 's/^#define MAX_MEM_SIZE .*/#define MAX_MEM_SIZE 0x180000000ULL/' arch/arm64/boot/src/conventions.h
           grep -n '^#define MAX_MEM_SIZE' arch/arm64/boot/src/conventions.h
-          LOADER_CFLAGS="-DPAYLOAD_BASE=0xEB700000ULL" bash arch/arm64/boot/build.sh 2>&1 | tail -20
+          LOADER_CFLAGS="-DPAYLOAD_BASE=0xEB700000ULL" bash arch/arm64/boot/build.sh 2>&1 | tee ../loader-build.log | tail -20
           ls -la arch/arm64/boot/loader.efi
       - uses: actions/upload-artifact@v4
         with:
-          name: lafa-loader-6g
-          path: hyper/arch/arm64/boot/loader.efi
+          name: lafa-loader-coloros
+          path: |
+            hyper/arch/arm64/boot/loader.efi
+            loader-build.log
           if-no-files-found: error
