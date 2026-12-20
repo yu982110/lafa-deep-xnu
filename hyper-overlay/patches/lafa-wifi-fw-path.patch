@@ -1,5 +1,5 @@
 diff --git a/drivers/board/nw.c b/drivers/board/nw.c
-index de29226..558b774 100644
+index de29226..f5276de 100644
 --- a/drivers/board/nw.c
 +++ b/drivers/board/nw.c
 @@ -1702,8 +1702,16 @@ hakios_nw_fw_file(const char *dir, const char *name, uint64_t *size, int *disk_o
@@ -30,3 +30,17 @@ index de29226..558b774 100644
  			delay_for_interval(200, NSEC_PER_MSEC);
  		}
  		waited = true;
+@@ -2613,7 +2621,12 @@ hakios_dada_wifi_cbc_cold(void)
+ 	return (int)on;
+ }
+ int hakios_dada_wifi_rddm_seen(uint64_t since) { (void)since; return 0; }
+-int hakios_dada_wifi_no_cbc(void) { return 0; }
++int hakios_dada_wifi_no_cbc(void)
++{
++	uint32_t off = 0;
++	(void)PE_parse_boot_argn("nw_nocbc", &off, sizeof(off));
++	return off != 0;
++}
+ void hakios_dada_wifi_settle(void) { uint32_t ms = nw_arg("nw_settle", 0); if (ms) { delay_for_interval(ms, NSEC_PER_MSEC); } }
+ /* a cold power cycle just happened: the driver's next MHI reset of the chip may be skipped (boot-arg nw_skipreset=1; dada's dadawifi_skipreset) */
+ static volatile int nw_just_cycled;
