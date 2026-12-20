@@ -1,13 +1,19 @@
 diff --git a/drivers/board/nw.c b/drivers/board/nw.c
-index de29226..e330e7b 100644
+index de29226..558b774 100644
 --- a/drivers/board/nw.c
 +++ b/drivers/board/nw.c
-@@ -1702,8 +1702,10 @@ hakios_nw_fw_file(const char *dir, const char *name, uint64_t *size, int *disk_o
+@@ -1702,8 +1702,16 @@ hakios_nw_fw_file(const char *dir, const char *name, uint64_t *size, int *disk_o
  	if (file != NULL) {
  		return file;
  	}
 -	snprintf(paths[0], sizeof(paths[0]), "/%s/%s", dir, name);
 -	snprintf(paths[1], sizeof(paths[1]), "/hakios/%s/%s", dir, name);
++	/* The radio's MAC from wlan_mac.bin is optional (nw_wifi.c uses a built-in address when
++	 * it is absent).  Do not delay radio startup by waiting for /fw just because this optional
++	 * file is missing; other, required firmware requests below still wait for the mount. */
++	if (strcmp(name, "wlan_mac.bin") == 0) {
++		return NULL;
++	}
 +	/* lafa/root26: the RAM image lookup cannot read the packed firmware; the files are in the
 +	 * already-mounted ramdisk at /hakios/fw.  Try that first, then the system root's /fw. */
 +	snprintf(paths[0], sizeof(paths[0]), "/hakios/%s/%s", dir, name);
@@ -15,7 +21,7 @@ index de29226..e330e7b 100644
  	lck_mtx_lock(&nw_root_lock);
  	for (unsigned i = 0; i < NW_ROOT_KEPT; i++) {
  		if (nw_root_kept[i].data != NULL && strcmp(nw_root_kept[i].path, paths[0]) == 0) {
-@@ -1717,7 +1719,7 @@ hakios_nw_fw_file(const char *dir, const char *name, uint64_t *size, int *disk_o
+@@ -1717,7 +1725,7 @@ hakios_nw_fw_file(const char *dir, const char *name, uint64_t *size, int *disk_o
  	if (!waited) {
  		unsigned t;
  
